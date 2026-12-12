@@ -36,7 +36,7 @@ function activityChart(opts) {
   function draw() {
     if (!DATA.events.length) { clear(legend); clear(holder).appendChild(emptyState('timeline', 'No activity to chart', 'The recorder saw no events for this run.')); return; }
     const W = Math.max(320, wrap.clientWidth || 800), pw = W - M.l - M.r, ph = H - M.t - M.b;
-    const buckets = bucketize(DATA.events.filter(e => !(e.kind === 'udp' && e.detail.probe && !S.probes)), N);
+    const buckets = bucketize(filteredEvents().filter(e => !(e.kind === 'udp' && e.detail.probe && !S.probes)), N);
     const on = KINDS.filter(k => S.kinds[k.id]);
     const totals = Object.fromEntries(KINDS.map(k => [k.id, buckets.reduce((a, b) => a + b.c[k.id], 0)]));
     legendDraw(totals);
@@ -104,7 +104,7 @@ function activityLanes() {
   const scroller = h('div', { class: 'lanes-scroll', tabindex: '0', role: 'group', 'aria-label': 'Activity over time. Scroll sideways; Ctrl and the mouse wheel, or the plus and minus keys, zoom.' });
   add(wrap, [legend, h('div', { class: 'lanes' }, labels, scroller)]);
   let zoom = 1, geom = { pw0: 600 };
-  const events = () => DATA.events.filter(e => !(e.kind === 'udp' && e.detail.probe && !S.probes));
+  const events = () => filteredEvents().filter(e => !(e.kind === 'udp' && e.detail.probe && !S.probes));
   const clampZ = z => Math.min(ZMAX, Math.max(1, z));
   function zoomTo(z, anchorX) {   // keep the moment under `anchorX` (px inside the scroller) where it is
     z = clampZ(z); if (z === zoom) return;
@@ -212,7 +212,7 @@ function activityLanes() {
   return wrap;
 }
 function activityTable() {
-  const b = bucketize(DATA.events, 24);
+  const b = bucketize(filteredEvents(), 24);
   const head = h('tr', null, h('th', { scope: 'col' }, 'Time window'), ...KINDS.map(k => h('th', { scope: 'col' }, k.label)));
   const rows = b.filter(x => KINDS.some(k => x.c[k.id])).map(x => h('tr', null, h('td', null, fmtAt(x.t0) + ' – ' + fmtAt(x.t1)), ...KINDS.map(k => h('td', { class: 'num' }, fmtN(x.c[k.id])))));
   return h('div', { style: { overflow: 'auto', maxHeight: '320px' } }, h('table', { class: 'plain' }, h('thead', null, head), h('tbody', null, rows)));

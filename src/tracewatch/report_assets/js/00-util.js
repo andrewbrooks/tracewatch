@@ -148,6 +148,7 @@ const ICONS = {
   warn: 'M12 3l10 18H2zM12 10v5M12 18h.01',
   x: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9l6 6M15 9l-6 6',
   info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5M12 8h.01',
+  filter: 'M4 5h16l-6 8v6l-4-2v-4z',
   fit: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   expand: 'M5 9l7 7 7-7', collapse: 'M5 15l7-7 7 7', plus: 'M12 5v14M5 12h14',
 };
@@ -187,10 +188,23 @@ function copyText(text, what) {
 const isEmptyRun = () => DATA.stats.processes === 0 && DATA.stats.events === 0;
 
 /* ---------- state, tooltip, copy ---------- */
-const S = { tab: 'overview', range: null, sel: null, q: '', kinds: Object.fromEntries(KINDS.map(k => [k.id, true])), probes: false, listeners: [] };
+const S = { tab: 'overview', range: null, sel: null, q: '', kinds: Object.fromEntries(KINDS.map(k => [k.id, true])), probes: false, proc: null, listeners: [] };   // proc: null, or { id, children } (children: the filter includes the process's descendants)
 function onState(fn) { S.listeners.push(fn); }
 function setState(patch) { Object.assign(S, patch); for (const fn of S.listeners) fn(); }
 const inRange = t => !S.range || (t >= S.range[0] && t <= S.range[1]);
+/* process filter: S.proc narrows every view to one process, and by default its descendants. Anything with no process
+   (events the recorder could not attribute) is hidden while a filter is active: it cannot be shown to belong to the branch. */
+let procSetKey = '', procSetVal = new Set();
+function procSet() {
+  const key = S.proc.id + (S.proc.children ? '+' : '');
+  if (key !== procSetKey) { procSetKey = key; procSetVal = new Set([S.proc.id, ...(S.proc.children ? descendants(S.proc.id) : [])]); }
+  return procSetVal;
+}
+const procOk = id => !S.proc || (!!id && procSet().has(id));
+const procOkAny = ids => !S.proc || ids.some(procOk);
+const evOk = e => procOk(e.proc);
+const filteredEvents = () => S.proc ? DATA.events.filter(evOk) : DATA.events;
+const procFilterPatch = (id, children) => P.has(id) ? { proc: { id, children: children !== false } } : { proc: null };
 const qmatch = (...fields) => { if (!S.q) return true; const q = S.q.toLowerCase(); return fields.some(f => String(f ?? '').toLowerCase().includes(q)); };
 
 const tipEl = h('div', { class: 'tip', role: 'tooltip' });

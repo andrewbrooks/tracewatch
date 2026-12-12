@@ -16,12 +16,13 @@ function timelineView() {
   function computeRows() {
     const out = [];
     for (const p of DATA.processes) {
+      if (!procOk(p.id)) continue;
       if (flaggedOnly && !(p.severity === 'medium' || p.severity === 'high')) continue;
       const evs = (evByProc.get(p.id) || []).filter(e => e.kind !== 'exit' && S.kinds[groupOf(e)] && !(e.kind === 'udp' && e.detail.probe && !S.probes));
       if (S.q && !qmatch(p.name, p.cmdline, p.pid) && !evs.some(e => qmatch(e.title))) continue;
       out.push({ p, evs });
     }
-    const loose = DATA.events.filter(e => !e.proc && S.kinds[groupOf(e)]);
+    const loose = S.proc ? [] : DATA.events.filter(e => !e.proc && S.kinds[groupOf(e)]);
     if (loose.length) out.push({ p: null, evs: loose });
     return out;
   }
@@ -48,9 +49,16 @@ function timelineView() {
       const r = rows[i], y = i * ROW, cy = y + ROW / 2, p = r.p, isSel = p && p.id === sel;
       g.appendChild(s('rect', { class: 'tl-row-bg', x: 0, y, width: W, height: ROW, fill: isSel ? 'rgba(57,135,229,.12)' : 'transparent', 'data-i': i }));
       g.appendChild(s('line', { x1: 0, x2: W, y1: y + ROW, y2: y + ROW, class: 'gridline' }));
-      const label = p ? short(p.name, 26) : 'unattributed';
+      const label = p ? short(p.name, 20) : 'unattributed';
       const indent = p ? Math.min(p.depth, 6) * 9 : 0;
       const lab = s('text', { class: 'tl-label' + (isSel ? ' sel' : ''), x: 12 + indent, y: cy + 4, style: { cursor: 'pointer' } }, label);
+      if (p) {
+        const on = S.proc && S.proc.id === p.id, fl = s('g', { class: 'tl-filter', role: 'button', tabindex: '0', 'aria-label': (on ? 'Clear the process filter' : 'Filter every view to ' + p.name + ' ' + p.pid), style: { cursor: 'pointer' } }, s('title', null, on ? 'Clear the process filter' : 'Filter every view to this process'),
+          s('rect', { x: LABEL_W - 76, y: cy - 9, width: 18, height: 18, fill: 'transparent' }), s('path', { d: ICONS.filter, transform: `translate(${LABEL_W - 74},${cy - 7}) scale(.58)`, fill: on ? cssv('--brand') : 'none', stroke: on ? cssv('--brand') : cssv('--text-3'), 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+        const go = ev => { ev.stopPropagation(); setState(on ? { proc: null } : procFilterPatch(p.id, true)); };
+        fl.addEventListener('click', go); fl.addEventListener('keydown', ev => { if (ev.key === 'Enter') go(ev); });
+        g.appendChild(fl);
+      }
       if (p) { lab.addEventListener('click', () => setState({ sel: { type: 'proc', id: p.id } })); g.appendChild(s('text', { class: 'tl-sub', x: LABEL_W - 10, y: cy + 4, 'text-anchor': 'end' }, String(p.pid))); }
       g.appendChild(lab);
       if (p && p.severity && (p.severity === 'high' || p.severity === 'medium' || p.severity === 'low')) g.appendChild(s('rect', { x: 0, y: y + 4, width: 3, height: ROW - 8, fill: SEVC[p.severity], rx: 1.5 }));
@@ -85,7 +93,7 @@ function timelineView() {
     spacer = s('rect', { x: 0, y: 0, width: 1, height: 1, fill: 'transparent' });
     clear(scroller).appendChild(bodySvg);
     drawRows();
-    if (!rows.length) scroller.appendChild(DATA.processes.length ? emptyState('search', 'No processes match', 'The current search, kind or flagged-only filters hide every lane.', h('button', { class: 'btn', type: 'button', onclick: () => { const i = $('#search'); if (i) i.value = ''; setState({ q: '', range: null, kinds: Object.fromEntries(KINDS.map(k => [k.id, true])) }); } }, 'Reset filters')) : emptyState('timeline', 'No processes were recorded', 'There is nothing to lay out on a timeline.'));
+    if (!rows.length) scroller.appendChild(DATA.processes.length ? emptyState('search', 'No processes match', 'The current search, kind, process or flagged-only filters hide every lane.', h('button', { class: 'btn', type: 'button', onclick: () => { const i = $('#search'); if (i) i.value = ''; setState({ q: '', range: null, proc: null, kinds: Object.fromEntries(KINDS.map(k => [k.id, true])) }); } }, 'Reset filters')) : emptyState('timeline', 'No processes were recorded', 'There is nothing to lay out on a timeline.'));
     const rowAt = ev => { const r = bodySvg.getBoundingClientRect(); return rows[Math.floor((ev.clientY - r.top) / ROW)] || null; };
     bodySvg.addEventListener('pointermove', ev => {
       const r = rowAt(ev); if (!r) { hideTip(); return; }
