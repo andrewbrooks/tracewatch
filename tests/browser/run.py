@@ -209,6 +209,78 @@ def run_demo(b, demo_dir):
         "Cannot tell" in p.locator("#view-findings details.about-rule[open]").first.inner_text(),
     )
     p.click("#view-findings .fchip:has(.sev-info)")
+    # --- process filter
+    byid = {x["id"]: x for x in model["processes"]}
+    branch = next(x for x in model["processes"] if x["name"] == "bash" and "payload.bin" in x["cmdline"])
+
+    def below(pid):
+        return [pid] + [d for c in byid[pid]["children"] for d in below(c)]
+
+    branch_ids = set(below(branch["id"]))
+    p.evaluate(f"location.hash = '#/commands/filter/{branch['id']}'")
+    p.wait_for_timeout(450)
+    check(
+        f"filtering to a process lists it and its descendants in Commands ({n_rows(s)})", n_rows(s) == len(branch_ids)
+    )
+    check("the filter chip names the process", branch["name"] in p.locator(".procchip.on").inner_text())
+    check(
+        "the table says how many rows the filter hides",
+        f"{st['processes'] - len(branch_ids)} hidden by the process filter"
+        in p.locator(".view.on .muted.num").first.inner_text(),
+    )
+    s.tab("events")
+    want_ev = sum(
+        1 for e in model["events"] if e["proc"] in branch_ids and not (e["kind"] == "udp" and e["detail"].get("probe"))
+    )
+    shown_ev = n_rows(s)
+    check(f"the Events table only lists events of the branch ({shown_ev})", 0 < shown_ev == want_ev)
+    s.tab("tree")
+    if p.locator("button:has-text('Flagged paths only')[aria-pressed='true']").count():  # left on by the check above
+        p.click("button:has-text('Flagged paths only')")
+        p.wait_for_timeout(300)
+    check("the tree shows only the branch", p.locator("g.node").count() == len(branch_ids))
+    s.tab("timeline")
+    lanes = p.locator("#view-timeline .tl-label").count()
+    check(f"the timeline shows only the branch's lanes ({lanes})", lanes == len(branch_ids))
+    check(
+        "the filter is in the URL hash, after the tab",
+        p.evaluate("location.hash") == f"#/timeline/filter/{branch['id']}",
+    )
+    s.tab("overview")
+    check("the overview charts redraw under the filter", p.locator("#view-overview .card").count() >= 3)
+    p.click(".procchip button:has-text('Exclude children')")
+    p.wait_for_timeout(300)
+    s.tab("commands")
+    check("excluding children leaves just the process", n_rows(s) == 1)
+    check(
+        "the hash records that children are excluded",
+        p.evaluate("location.hash") == f"#/commands/filter/{branch['id']}/self",
+    )
+    p.evaluate("location.hash = '#/commands'")
+    p.wait_for_timeout(300)
+    check("a hash without a filter clears it", p.locator(".procchip.on").count() == 0 and n_rows(s) == st["processes"])
+    p.evaluate(f"location.hash = '#/tree/proc/{branch['id']}'")
+    p.wait_for_timeout(500)
+    check("old process links still open the drawer", p.locator("#drawer.open").count() == 1)
+    p.click("#drawer button:has-text('Filter to this process')")
+    p.wait_for_timeout(400)
+    check(
+        "the drawer button applies the filter and keeps the selection in the URL",
+        p.evaluate("location.hash") == f"#/tree/proc/{branch['id']}/filter/{branch['id']}"
+        and p.locator("g.node").count() == len(branch_ids),
+    )
+    p.keyboard.press("Escape")
+    p.wait_for_timeout(300)
+    s.tab("timeline")
+    p.locator("#view-timeline .tl-filter").first.dispatch_event("click")
+    p.wait_for_timeout(300)
+    check("clicking the lane's filter icon clears the filter", p.locator(".procchip.on").count() == 0)
+    p.locator("#view-timeline .tl-filter").nth(2).dispatch_event("click")
+    p.wait_for_timeout(300)
+    check("clicking a lane's filter icon applies it", p.locator(".procchip.on").count() == 1)
+    p.click(".procchip button:has-text('Clear')")
+    p.wait_for_timeout(300)
+    check("the chip's Clear button removes the filter", p.locator(".procchip.on").count() == 0)
     # --- time range brush on the overview chart
     s.tab("overview")
     box = p.locator("#view-overview svg.chart rect[fill='transparent']").bounding_box()

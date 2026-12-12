@@ -14,6 +14,12 @@ function vtable(cfg) {
   for (const c of cfg.cols) {
     head.appendChild(h('div', { class: 'th', role: 'columnheader', 'aria-sort': 'none' }, h('button', { type: 'button', title: c.sort ? 'Sort by ' + c.label : c.label, onclick: () => { if (!c.sort) return; if (sortKey === c.key) sortDir = -sortDir; else { sortKey = c.key; sortDir = 1; } refresh(); } }, c.label + (sortKey === c.key ? (sortDir > 0 ? ' ▲' : ' ▼') : ''))));
   }
+  function hiddenNote() {   // rows that only the process filter removes: evaluate the same filters once more without it
+    if (!S.proc) return '';
+    const keep = S.proc; S.proc = null;
+    let all; try { all = cfg.rows().length; } finally { S.proc = keep; }
+    return all > data.length ? ' · ' + fmtN(all - data.length) + ' hidden by the process filter' : '';
+  }
   function refresh() {
     data = cfg.rows().slice();
     const col = cfg.cols.find(c => c.key === sortKey);
@@ -22,10 +28,14 @@ function vtable(cfg) {
     body.style.height = data.length * ROWH + 'px'; empty.style.display = data.length ? 'none' : 'block';
     if (!data.length) {   // say WHY it is empty: nothing recorded, or the user's own filter excluded everything
       clear(emptyCell);
-      if (S.q || S.range) emptyCell.appendChild(emptyState('search', S.q ? 'No matches for “' + short(S.q, 40) + '”' : 'Nothing in the selected time range', 'Your ' + (S.q ? 'search' : 'time range') + ' is hiding every row.', h('button', { class: 'btn', type: 'button', onclick: () => { const i = $('#search'); if (i) i.value = ''; setState({ q: '', range: null }); } }, 'Clear search and time range')));
+      if (S.q || S.range || S.proc) {
+        const hiding = [S.q && 'search', S.range && 'time range', S.proc && 'process filter'].filter(Boolean);
+        emptyCell.appendChild(emptyState('search', S.q ? 'No matches for “' + short(S.q, 40) + '”' : S.range ? 'Nothing in the selected time range' : 'Nothing for this process', 'Your ' + hiding.join(' and ') + (hiding.length > 1 ? ' are' : ' is') + ' hiding every row.',
+          h('button', { class: 'btn', type: 'button', onclick: () => { const i = $('#search'); if (i) i.value = ''; setState({ q: '', range: null, proc: null }); } }, 'Clear ' + hiding.join(', ').replace(/, ([^,]*)$/, ' and $1'))));
+      }
       else emptyCell.appendChild(emptyState('info', cfg.empty || 'Nothing to show', 'The recorder did not capture anything of this kind in this run.'));
     }
-    count.textContent = fmtN(data.length) + ' row' + (data.length === 1 ? '' : 's');
+    count.textContent = fmtN(data.length) + ' row' + (data.length === 1 ? '' : 's') + hiddenNote();
     if (cfg.onCount) cfg.onCount(data.length);
     paint();
   }

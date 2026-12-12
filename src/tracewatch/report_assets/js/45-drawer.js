@@ -54,6 +54,7 @@ function procDrawer(p) {
   return [
     h('div', { class: 'dh' }, h('div', { class: 't' }, h('div', { class: 'k' }, 'Process'), h('h3', null, p.name + '  ', h('span', { class: 'muted mono', style: { fontWeight: 400 } }, String(p.pid)))), p.severity ? sevPill(p.severity) : null, closeBtn()),
     h('div', { class: 'db' },
+      section('Filter', procFilterControls(p)),
       section('Command line', codeBlock(p.cmdline)),
       section('Process chain', chainNodes(p.id)),
       section('Details', kv([['PID / PPID', `${p.pid} / ${p.ppid}`], ['User (uid)', p.uid], ['Working dir', p.cwd], ['Executable', p.exe], ['Started', fmtAt(p.start)], ['Ended', p.end === null ? 'not recorded' : fmtAt(p.end)], ['Lifetime', p.end === null ? '—' : fmtT(p.end - p.start)],
@@ -63,6 +64,12 @@ function procDrawer(p) {
       p.children.length ? section('Children (' + p.children.length + ')', h('div', { class: 'chain' }, p.children.slice(0, 40).map(id => h('button', { type: 'button', class: 'cn', onclick: () => setState({ sel: { type: 'proc', id } }) }, pLabel(id))), p.children.length > 40 ? h('span', { class: 'muted' }, '… +' + (p.children.length - 40)) : null)) : null,
       section('Activity (' + evs.length + ')', evs.length ? h('div', { class: 'ev-list' }, evs.slice(0, 200).map(evItem), evs.length > 200 ? h('div', { class: 'muted', style: { padding: '6px' } }, `… ${evs.length - 200} more in the Events tab`) : null) : h('div', { class: 'muted' }, 'No events recorded for this process.'))),
   ];
+}
+function procFilterControls(p) {   // narrows every view to this process (and its children unless switched off)
+  const on = S.proc && S.proc.id === p.id;
+  const kidsBox = p.children.length ? h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !S.proc || S.proc.children ? '' : null, onchange: ev => setState(procFilterPatch(S.proc ? S.proc.id : p.id, ev.target.checked)) }), ' include its ' + plural(descendants(p.id).length, 'descendant')) : null;
+  return h('div', { style: { display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' } },
+    h('button', { class: 'btn', type: 'button', 'aria-pressed': String(!!on), onclick: () => setState(on ? { proc: null } : procFilterPatch(p.id, S.proc ? S.proc.children : true)) }, icon('filter', 14), on ? 'Clear process filter' : 'Filter to this process'), on ? kidsBox : null);
 }
 function cmdline(argv) { return argv.map(a => /^[A-Za-z0-9_\/.:=@%+,-]+$/.test(a) ? a : "'" + String(a).replace(/'/g, "'\"'\"'") + "'").join(' '); }
 function closeBtn() { return h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Close details', title: 'Close (Esc)', onclick: closeDrawer }, icon('close', 16)); }

@@ -62,6 +62,18 @@ function toggleMore(force) {
 // The views that never read the search query. Searching from one of them would look broken, so it moves to Commands.
 const SEARCHLESS_TABS = new Set(['overview', 'run']);
 function searchPatch(q) { return q && SEARCHLESS_TABS.has(S.tab) ? { q, tab: 'commands' } : { q }; }
+function procChip() {   // shows the active process filter wherever the reader is, with the way out
+  const chip = h('div', { class: 'procchip', role: 'group', 'aria-label': 'Process filter' });
+  const draw = () => {
+    clear(chip); chip.classList.toggle('on', !!S.proc); if (!S.proc) return;
+    const p = P.get(S.proc.id), kids = p.children.length;
+    add(chip, [icon('filter', 13), h('span', { class: 'pc-name', title: short(oneLine(p.cmdline), 200) }, 'Process: ' + pLabel(p.id) + (S.proc.children && kids ? ' + descendants' : '')),
+      kids ? h('button', { type: 'button', 'aria-pressed': String(S.proc.children), title: 'Include or exclude the descendants of this process', onclick: () => setState({ proc: { id: p.id, children: !S.proc.children } }) }, S.proc.children ? 'Exclude children' : 'Include children') : null,
+      h('button', { type: 'button', 'aria-label': 'Clear the process filter', title: 'Clear the process filter', onclick: () => setState({ proc: null }) }, 'Clear')]);
+  };
+  onState(draw); draw();
+  return chip;
+}
 function buildShell() {
   const app = h('div', { id: 'app' });
   const [vcss, vicon, vlabel] = verdictOf();
@@ -75,6 +87,7 @@ function buildShell() {
     h('div', { class: 'runline' }, h('div', { class: 'runcmd', role: 'button', tabindex: '0', 'aria-expanded': 'false', title: 'Click to see the whole command', onclick: () => toggleCmd(), onkeydown: ev => { if (ev.key === 'Enter') { ev.preventDefault(); toggleCmd(); } } }, h('b', null, '$'), oneLine(DATA.run.cmdline)), h('button', { class: 'iconbtn copycmd', type: 'button', 'aria-label': 'Copy the command', title: 'Copy the command', onclick: () => copyText(DATA.run.cmdline, 'Command') }, icon('copy', 15)), h('span', { class: 'chip num' }, fmtT(DATA.run.duration_ns)), h('span', { class: 'chip' }, DATA.run.id)),
     h('button', { class: 'verdict ' + verdictClass(), type: 'button', title: ((DATA.run.reasons || []).join('; ') || vlabel) + ' (open the integrity details)', onclick: () => setState({ tab: 'run' }) }, icon(vicon, 15), vlabel.toUpperCase()), search, themeBtn, h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Keyboard shortcuts', title: 'Keyboard shortcuts (?)', onclick: () => toggleHelp() }, '?'));
   paintThemeBtn();
+  top.insertBefore(procChip(), themeBtn);
   const rail = h('div', { id: 'rail' });   // the landmark is the <nav> around it: these are links between views, not a tab widget
   const railNav = h('nav', { 'aria-label': 'Report sections', style: { display: 'contents' } }, rail);   // a real navigation landmark; the tab list inside keeps its own role
   const main = h('main', { id: 'main', tabindex: '-1' });
@@ -100,9 +113,14 @@ function init() {
   const { views, search } = buildShell();
   VIEWS = views;
   const fromHash = () => {
-    const [tab, a, b] = location.hash.replace(/^#\/?/, '').split('/'); const patch = {};
+    // #/tab[/proc/ID | /finding/ID | /http/ID][/filter/ID[/self]]  (the filter segment is optional; "self" leaves the descendants out)
+    const [tab, ...rest] = location.hash.replace(/^#\/?/, '').split('/'); const patch = { proc: null };
     if (TABS.some(t => t[0] === tab)) patch.tab = tab;
-    if (a === 'proc' && P.has(b)) patch.sel = { type: 'proc', id: b }; else if (a === 'finding' && FD.has(b)) patch.sel = { type: 'finding', id: b }; else if (a === 'http' && HX.has(b)) patch.sel = { type: 'http', id: b };
+    for (let i = 0; i + 1 < rest.length; i += 2) {
+      const a = rest[i], b = rest[i + 1];
+      if (a === 'proc' && P.has(b)) patch.sel = { type: 'proc', id: b }; else if (a === 'finding' && FD.has(b)) patch.sel = { type: 'finding', id: b }; else if (a === 'http' && HX.has(b)) patch.sel = { type: 'http', id: b };
+      else if (a === 'filter') { Object.assign(patch, procFilterPatch(b, rest[i + 2] !== 'self')); if (rest[i + 2] === 'self') i++; }
+    }
     Object.assign(S, patch);
   };
   fromHash();
@@ -117,7 +135,7 @@ function init() {
     }
     syncDrawer();
     const sel = S.sel && ['proc', 'finding', 'http'].includes(S.sel.type) ? '/' + S.sel.type + '/' + S.sel.id : '';
-    try { history.replaceState(null, '', '#/' + S.tab + sel); } catch (e) { /* file:// in some browsers */ }
+    try { history.replaceState(null, '', '#/' + S.tab + sel + (S.proc ? '/filter/' + S.proc.id + (S.proc.children ? '' : '/self') : '')); } catch (e) { /* file:// in some browsers */ }
     if (S.tab === 'tree' && S.sel && S.sel.type === 'proc' && views.tree.reveal && views.tree.classList.contains('on')) views.tree.reveal(S.sel.id);
   };
   onState(sync); sync();

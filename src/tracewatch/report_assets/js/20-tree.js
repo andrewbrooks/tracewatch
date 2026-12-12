@@ -36,14 +36,14 @@ function treeView() {
 
   function layout() {
     pos = new Map(); let leaf = 0, maxX = 0;
-    const vis = id => !flaggedOnly || flaggedSet.has(id);
+    const vis = id => (!flaggedOnly || flaggedSet.has(id)) && procOk(id);
     function place(p, depth) {
       const kids = collapsed.has(p.id) ? [] : p.children.filter(vis).map(id => P.get(id));
       const n = { p, depth, x: depth * (NW + GX), kids: [], hidden: collapsed.has(p.id) ? p.children.length : 0 };
       if (!kids.length) { n.y = leaf * (NH + GY); leaf++; } else { for (const c of kids) n.kids.push(place(c, depth + 1)); n.y = (n.kids[0].y + n.kids[n.kids.length - 1].y) / 2; }
       pos.set(p.id, n); maxX = Math.max(maxX, n.x + NW); return n;
     }
-    for (const p of DATA.processes) if (!p.parent && vis(p.id)) { place(p, 0); leaf += ROOT_GAP / (NH + GY); }
+    for (const p of DATA.processes) if (S.proc ? p.id === S.proc.id : !p.parent && vis(p.id)) { place(p, 0); leaf += ROOT_GAP / (NH + GY); }   // a filtered tree is rooted at the filtered process
     return { w: maxX, h: Math.max(NH, leaf * (NH + GY)) };
   }
   function apply() { world.setAttribute('transform', `translate(${tx},${ty}) scale(${k})`); zl.textContent = Math.round(k * 100) + '%'; }

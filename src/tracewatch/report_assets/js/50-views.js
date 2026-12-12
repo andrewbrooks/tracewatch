@@ -34,18 +34,19 @@ function overviewView() {
     tile('DNS names', fmtN(st.dns_names), plural(DATA.dns.resolver_contacts.length, 'resolver contact'), 'rgba(213,81,129,.16)', tab('dns')),
     tile('Watched files', fmtN(st.files), 'credential & temp paths', 'rgba(201,133,0,.16)', tab('files')));
   const activity = chartCard('Activity over time', () => h('div', null, storyRibbon(), activityLanes()), activityTable, { count: fmtN(st.events) + ' events', cls: 'span2' });
-  const dests = DATA.destinations.map((d, i) => ({ d, i })).sort((a, b) => (b.d.via === 'direct') - (a.d.via === 'direct') || b.d.requests - a.d.requests).slice(0, 8)
+  const dests = () => DATA.destinations.map((d, i) => ({ d, i })).filter(({ d }) => procOkAny(d.procs)).sort((a, b) => (b.d.via === 'direct') - (a.d.via === 'direct') || b.d.requests - a.d.requests).slice(0, 8)
     .map(({ d, i }) => ({ label: (d.name || d.ip) + ':' + d.port, value: d.requests, sub: d.via === 'direct' ? 'direct: content not recorded' : fmtB(d.bytes_in) + ' received', flag: d.via === 'direct' && !d.loopback, onclick: () => setState({ sel: { type: 'dest', id: i } }) }));
-  const destCard = chartCard('Top destinations', () => rankedBars(dests, { empty: 'No network activity recorded' }), () => rankedTable(dests, ['Destination', 'Requests']), { count: fmtN(DATA.destinations.length) });
-  const busy = DATA.processes.map(p => ({ p, n: (evByProc.get(p.id) || []).filter(e => e.kind !== 'exit' && !(e.kind === 'udp' && e.detail.probe)).length })).filter(x => x.n).sort((a, b) => b.n - a.n).slice(0, 8)
+  const destCard = chartCard('Top destinations', () => rankedBars(dests(), { empty: 'No network activity recorded' }), () => rankedTable(dests(), ['Destination', 'Requests']), { count: fmtN(DATA.destinations.length) });
+  const busy = () => DATA.processes.filter(p => procOk(p.id)).map(p => ({ p, n: (evByProc.get(p.id) || []).filter(e => e.kind !== 'exit' && !(e.kind === 'udp' && e.detail.probe)).length })).filter(x => x.n).sort((a, b) => b.n - a.n).slice(0, 8)
     .map(({ p, n }) => ({ label: p.name + ' · ' + p.pid, value: n, sev: ['high', 'medium', 'low'].find(k => p.severity === k) || null, sub: short(oneLine(p.cmdline), 120), onclick: () => setState({ sel: { type: 'proc', id: p.id } }) }));
-  const busyCard = chartCard('Busiest processes', () => rankedBars(busy), () => rankedTable(busy, ['Process', 'Events']), { count: 'by events' });
+  const busyCard = chartCard('Busiest processes', () => rankedBars(busy()), () => rankedTable(busy(), ['Process', 'Events']), { count: 'by events' });
   const cov = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h3', null, 'Recording coverage'), h('span', { class: 'sp' }), h('button', { class: 'btn', type: 'button', onclick: tab('run') }, 'Integrity details')), h('div', { class: 'card-b' }, coverageStrip(), h('div', { class: 'muted', style: { marginTop: '8px' } }, (DATA.integrity.gaps || []).length ? 'Hatched bands are periods a component was not recording.' : 'Every recorder component was running for the whole run.')));
   const top = DATA.findings.filter(f => f.severity !== 'info').slice(0, 4);
   const fcard = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h3', null, 'Top findings'), h('span', { class: 'cnt' }, fmtN(DATA.findings.length)), h('span', { class: 'sp' }), h('button', { class: 'btn', type: 'button', onclick: tab('findings') }, 'All findings')),
     h('div', { class: 'card-b' }, top.length ? top.map(f => h('div', { style: { cursor: 'pointer' }, onclick: () => setState({ sel: { type: 'finding', id: f.id } }) }, findingCard(f, true))) : h('div', { class: 'empty' }, 'No medium or high indicators fired.')));
   const root = viewShell('overview', 'Overview', null, banner, kpis, h('div', { class: 'grid', style: { gridTemplateColumns: '1fr' } }, activity), h('div', { class: 'grid g2', style: { marginTop: '14px' } }, destCard, busyCard), h('div', { class: 'grid g2', style: { marginTop: '14px' } }, fcard, cov));
-  root.onShow = () => { activity.redraw(); };
+  root.onShow = () => { activity.redraw(); destCard.redraw(); busyCard.redraw(); };
+  onState(() => { if (root.classList.contains('on')) { destCard.redraw(); busyCard.redraw(); } });
   return root;
 }
 
@@ -66,7 +67,7 @@ function networkView() {
       { key: 'first', label: 'First seen', w: '90px', cls: 'num', render: d => fmtAt(d.first_t), sort: d => d.first_t ?? 0 },
     ],
     defaultSort: 'via', defaultDir: 1,   // 'direct' sorts before 'proxy': the unrecorded connections come first
-    rows: () => DATA.destinations.filter(d => (!filter.direct || d.via === 'direct') && qmatch(d.name, d.ip, d.port, d.procs.map(pLabel).join(' '))),
+    rows: () => DATA.destinations.filter(d => procOkAny(d.procs) && (!filter.direct || d.via === 'direct') && qmatch(d.name, d.ip, d.port, d.procs.map(pLabel).join(' '))),
     onSelect: d => setState({ sel: { type: 'dest', id: DATA.destinations.indexOf(d) } }), isSelected: d => S.sel && S.sel.type === 'dest' && DATA.destinations[S.sel.id] === d,
   });
   const direct = DATA.destinations.filter(d => d.via === 'direct' && !d.loopback);
@@ -96,7 +97,7 @@ function httpView() {
       { key: 'size', label: 'Size', w: '80px', cls: 'num', render: x => fmtB((x.resp_body || {}).size), sort: x => (x.resp_body || {}).size || 0 },
     ],
     defaultSort: 't', defaultDir: 1, dropCols: oneHost ? ['host'] : [],
-    rows: () => DATA.http.filter(x => inRange(x.t) && (!f.method || x.method === f.method) && (!f.ws || x.websocket) && (!f.klass || (f.klass === 'err' ? (x.error || (x.status || 0) >= 400) : Math.floor((x.status || 0) / 100) === +f.klass)) && qmatch(x.host, x.path, x.method, x.status, x.error, x.proc ? pLabel(x.proc) : '')),
+    rows: () => DATA.http.filter(x => procOk(x.proc) && inRange(x.t) && (!f.method || x.method === f.method) && (!f.ws || x.websocket) && (!f.klass || (f.klass === 'err' ? (x.error || (x.status || 0) >= 400) : Math.floor((x.status || 0) / 100) === +f.klass)) && qmatch(x.host, x.path, x.method, x.status, x.error, x.proc ? pLabel(x.proc) : '')),
     onSelect: x => setState({ sel: { type: 'http', id: x.id } }), isSelected: x => S.sel && S.sel.type === 'http' && S.sel.id === x.id,
   });
   const tools = toolsRow(selectBox('Method', [['', 'All methods'], ...methods.map(m => [m, m])], v => { f.method = v; t.refresh(); }), selectBox('Status', [['', 'All statuses'], ['2', '2xx success'], ['3', '3xx redirect'], ['4', '4xx client error'], ['5', '5xx server error'], ['err', 'Errors (4xx, 5xx, failed)']], v => { f.klass = v; t.refresh(); }),
@@ -111,10 +112,10 @@ function dnsView() {
   const resolved = vtable({ label: 'Names resolved by the proxy', empty: 'The proxy resolved no names', maxHeight: '360px', minWidth: '640px', rowHeight: 34,
     cols: [{ key: 'n', label: 'Name', w: 'minmax(160px,1.2fr)', cls: 'mono cell', render: x => x.name, sort: x => x.name }, { key: 'ip', label: 'Address(es)', w: 'minmax(140px,1fr)', cls: 'mono cell', render: x => x.ips.join(', ') }, { key: 'c', label: 'Lookups', w: '80px', cls: 'num', render: x => x.count, sort: x => x.count },
       { key: 'p', label: 'Ports', w: '110px', cls: 'mono cell', render: x => x.ports.join(', ') }, { key: 'pr', label: 'Processes', w: 'minmax(140px,1fr)', render: x => x.procs.slice(0, 3).map(pLabel).join(', ') + (x.procs.length > 3 ? ' +' + (x.procs.length - 3) : '') }, { key: 't', label: 'First', w: '80px', cls: 'num', render: x => fmtAt(x.first_t), sort: x => x.first_t }],
-    rows: () => d.resolved.filter(x => qmatch(x.name, x.ips.join(' '))), defaultSort: 'c', defaultDir: -1 });
+    rows: () => d.resolved.filter(x => procOkAny(x.procs) && qmatch(x.name, x.ips.join(' '))), defaultSort: 'c', defaultDir: -1 });
   const contacts = vtable({ label: 'Resolver contacts', empty: 'No process contacted a resolver', maxHeight: '300px', minWidth: '560px',
     cols: [{ key: 'p', label: 'Process', w: 'minmax(160px,1fr)', render: c => c.proc ? procLink(c.proc) : 'unattributed', sort: c => c.proc || '' }, { key: 'r', label: 'Resolver', w: 'minmax(160px,1fr)', cls: 'mono cell', render: c => c.resolver, sort: c => c.resolver }, { key: 'c', label: 'Times', w: '70px', cls: 'num', render: c => c.count, sort: c => c.count }, { key: 't', label: 'First', w: '80px', cls: 'num', render: c => fmtAt(c.first_t), sort: c => c.first_t }],
-    rows: () => d.resolver_contacts.filter(c => qmatch(c.resolver, c.proc ? pLabel(c.proc) : '')), defaultSort: 't', defaultDir: 1, onSelect: c => c.proc && setState({ sel: { type: 'proc', id: c.proc } }) });
+    rows: () => d.resolver_contacts.filter(c => procOk(c.proc) && qmatch(c.resolver, c.proc ? pLabel(c.proc) : '')), defaultSort: 't', defaultDir: 1, onSelect: c => c.proc && setState({ sel: { type: 'proc', id: c.proc } }) });
   const limits = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h3', null, 'What this view can and cannot show')), h('div', { class: 'card-b' },
     h('div', { class: 'kv', style: { gridTemplateColumns: '170px 1fr' } },
       h('div', { class: 'k2' }, 'Names the proxy resolved'), h('div', { class: 'v2' }, h('span', { class: 'pill ok' }, 'exact'), ' For proxied traffic the proxy does the lookup, so the name asked for and the address returned are known exactly (top table).'),
@@ -137,7 +138,7 @@ function commandsView() {
       { key: 'ex', label: 'Exit', w: '110px', render: p => exitCell(p), sort: p => p.exit ? (p.exit.signal || p.exit.code || 0) : -1 },
       { key: 'cmd', label: 'Command', w: 'minmax(320px,3fr)', cls: 'mono cell', render: p => oneLine(p.cmdline) }],
     defaultSort: 't', defaultDir: 1,
-    rows: () => DATA.processes.filter(p => inRange(p.start) && (!f.sev || p.severity === f.sev || (f.sev === 'any' && p.severity)) && (!f.failed || (p.exit && (p.exit.signal || p.exit.code))) && qmatch(p.cmdline, p.name, p.pid, p.cwd)),
+    rows: () => DATA.processes.filter(p => procOk(p.id) && inRange(p.start) && (!f.sev || p.severity === f.sev || (f.sev === 'any' && p.severity)) && (!f.failed || (p.exit && (p.exit.signal || p.exit.code))) && qmatch(p.cmdline, p.name, p.pid, p.cwd)),
     onSelect: p => setState({ sel: { type: 'proc', id: p.id } }), isSelected: p => S.sel && S.sel.type === 'proc' && S.sel.id === p.id });
   const tools = toolsRow(selectBox('Flag', [['', 'All commands'], ['any', 'Flagged only'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], v => { f.sev = v; t.refresh(); }), h('button', { class: 'btn', type: 'button', 'aria-pressed': 'false', onclick: ev => { f.failed = !f.failed; ev.currentTarget.setAttribute('aria-pressed', String(f.failed)); t.refresh(); } }, 'Failed or killed only'), t.count);
   const root = h('div', { class: 'view col', id: 'view-commands' }, h('h2', { class: 'vt' }, 'Commands'), h('p', { class: 'vsub' }, 'Every program that was started, with its full command line (secrets redacted). This is the table form of the process tree.'), tools, t.el);
@@ -151,7 +152,7 @@ function filesView() {
       { key: 'm', label: 'Access', w: '90px', render: e => h('span', { class: 'pill' + (e.detail.mode === 'read' ? '' : ' warn') }, e.detail.mode), sort: e => e.detail.mode },
       { key: 'c', label: 'Class', w: '110px', render: e => e.detail.category === 'credential' ? h('span', { class: 'sev sev-high' }, icon('x', 11), 'credential') : e.detail.category === 'staging' ? h('span', { class: 'sev sev-low' }, icon('warn', 11), 'temp dir') : e.detail.category, sort: e => e.detail.category },
       { key: 'path', label: 'Path', w: 'minmax(300px,3fr)', cls: 'mono cell', render: e => e.detail.path, sort: e => e.detail.path }],
-    defaultSort: 't', defaultDir: 1, rows: () => DATA.events.filter(e => e.kind === 'file' && inRange(e.t) && qmatch(e.detail.path, e.proc ? pLabel(e.proc) : '', e.detail.mode)),
+    defaultSort: 't', defaultDir: 1, rows: () => DATA.events.filter(e => e.kind === 'file' && evOk(e) && inRange(e.t) && qmatch(e.detail.path, e.proc ? pLabel(e.proc) : '', e.detail.mode)),
     onSelect: e => setState({ sel: { type: 'event', id: e.id } }), isSelected: e => S.sel && S.sel.type === 'event' && S.sel.id === e.id });
   const watch = DATA.run.file_watch || [];
   const root = h('div', { class: 'view col', id: 'view-files' }, h('h2', { class: 'vt' }, 'Files'),
@@ -190,7 +191,7 @@ function eventsView() {
     cols: [{ key: 't', label: 'At', w: '86px', cls: 'num', render: e => fmtAt(e.t), sort: e => e.t }, { key: 'k', label: 'Kind', w: '110px', render: kindCell, sort: e => e.kind }, { key: 'p', label: 'Process', w: 'minmax(130px,.8fr)', render: e => e.proc ? procLink(e.proc) : h('span', { class: 'muted' }, '—') },
       { key: 'e', label: 'Event', w: 'minmax(320px,3fr)', cls: 'mono cell', render: e => oneLine(e.title) }],
     defaultSort: 't', defaultDir: 1,
-    rows: () => DATA.events.filter(e => inRange(e.t) && S.kinds[groupOf(e)] && !(e.kind === 'udp' && e.detail.probe && !S.probes) && qmatch(e.title, e.kind, e.proc ? pLabel(e.proc) : '')),
+    rows: () => DATA.events.filter(e => evOk(e) && inRange(e.t) && S.kinds[groupOf(e)] && !(e.kind === 'udp' && e.detail.probe && !S.probes) && qmatch(e.title, e.kind, e.proc ? pLabel(e.proc) : '')),
     onSelect: e => setState({ sel: { type: 'event', id: e.id } }), isSelected: e => S.sel && S.sel.type === 'event' && S.sel.id === e.id });
   const legend = h('div', { class: 'legend' });
   const drawLegend = () => { clear(legend); for (const k of KINDS) legend.appendChild(h('button', { class: 'lg', type: 'button', 'aria-pressed': String(S.kinds[k.id]), onclick: () => setState({ kinds: { ...S.kinds, [k.id]: !S.kinds[k.id] } }) }, s('svg', { width: 11, height: 11, viewBox: '0 0 11 11', 'aria-hidden': 'true' }, marker(k.shape, 5.5, 5.5, 3.6, KC[k.id])), k.label)); if (S.range) legend.appendChild(h('button', { class: 'btn', type: 'button', onclick: () => setState({ range: null }) }, 'Clear time range')); };
@@ -212,7 +213,7 @@ function findingsView() {
   const chips = h('div', { class: 'legend' });
   const draw = () => {
     clear(chips); for (const k of ['high', 'medium', 'low', 'info']) { const n = DATA.findings.filter(x => x.severity === k).length; chips.appendChild(h('button', { class: 'fchip', type: 'button', 'aria-pressed': String(f.sev.has(k)), title: (f.sev.has(k) ? 'Hide ' : 'Show ') + k + ' findings', onclick: () => { f.sev.has(k) ? f.sev.delete(k) : f.sev.add(k); draw(); } }, sevPill(k), h('span', { class: 'c num' }, String(n)), h('span', { class: 'fstate' }, f.sev.has(k) ? 'shown' : 'hidden'))); }
-    clear(list); const shown = DATA.findings.filter(x => f.sev.has(x.severity) && qmatch(x.title, x.why, x.rule, x.category, x.detail));
+    clear(list); const shown = DATA.findings.filter(x => procOkAny(x.procs) && f.sev.has(x.severity) && qmatch(x.title, x.why, x.rule, x.category, x.detail));
     if (!shown.length) list.appendChild(h('div', { class: 'empty' }, DATA.findings.length ? 'No findings match the filters.' : 'No indicators fired for this run.'));
     for (const x of shown) list.appendChild(h('div', { style: { cursor: 'pointer' }, onclick: ev => { if (!ev.target.closest('button,.ev-item,details')) setState({ sel: { type: 'finding', id: x.id } }); } }, findingCard(x)));
   };
