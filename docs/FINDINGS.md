@@ -23,6 +23,8 @@ fired on a real recording made with this project (**observed**) or has only been
 | [`credentials-in-requests`](#credentials-in-requests) | exposure | info | observed on a real recording |
 | [`secrets-redacted`](#secrets-redacted) | exposure | info | observed on a real recording |
 | [`recording-integrity`](#recording-integrity) | integrity | medium | observed on a real recording |
+| [`connection-skipped-resolver`](#connection-skipped-resolver) | network | info | synthetic only |
+| [`dns-lookup-no-connection`](#dns-lookup-no-connection) | network | info | synthetic only |
 | [`large-upload`](#large-upload) | network | low | observed on a real recording |
 | [`raw-ip-destination`](#raw-ip-destination) | network | low | synthetic only |
 | [`scanner-or-tunnel-tool`](#scanner-or-tunnel-tool) | network | medium | observed on a real recording |
@@ -232,6 +234,40 @@ A component of the recorder died, a cap was hit, or traffic bypassed the proxy, 
 - a size cap on a chatty run
 
 **How to check:** Read the reasons on the Run tab; conclusions from this report may be incomplete.
+
+## connection-skipped-resolver
+
+**Connection skipped the resolver** · network · default severity info · synthetic only (tested on fabricated events)
+
+A process connected to an address that no lookup in this run returned, so it did not learn the address from the recorded resolver.
+
+**It cannot tell you:** Where the address came from. Only a lookup through the run's own resolver is visible; the address may be hard-coded, read from a file, or resolved some other way.
+
+**Often benign when:**
+
+- addresses in /etc/hosts or a configuration file
+- an application's own DNS cache or built-in resolver (DNS over HTTPS)
+- connections made to an IP address given on the command line
+
+**How to check:** Check the process's command line and configuration for the address; compare with the lookups in the DNS tab.
+
+*Evidence note:* Only reported when the DNS log was active and complete (not capped, no lookups lost).
+
+## dns-lookup-no-connection
+
+**Lookup with no connection** · network · default severity info · synthetic only (tested on fabricated events)
+
+A process looked up a name, got addresses back, and the run contains no connection to any of them.
+
+**It cannot tell you:** Why it did not connect: the lookup may have been a check, a cache warm-up, a failed or abandoned attempt, or a connection the recorder could not see (another protocol, a different address family).
+
+**Often benign when:**
+
+- programs that only test whether a name resolves
+- prefetching resolvers and browsers
+- getent and host
+
+**How to check:** Open the lookup and its process; see whether the same process connected elsewhere afterwards.
 
 ## large-upload
 

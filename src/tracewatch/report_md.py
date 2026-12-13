@@ -150,6 +150,7 @@ def _findings(m: dict, o: list[str]) -> None:
             o.append(
                 f"- **{SEV_MARK[f['severity']].strip()} {txt(f['title'])}**: {txt(f['why'])}"
                 + (f" _{txt(f['detail'])}_" if f["detail"] else "")
+                + (f" Same connection: {', '.join(f['related'])}." if f.get("related") else "")
             )
         o.append("")
     else:

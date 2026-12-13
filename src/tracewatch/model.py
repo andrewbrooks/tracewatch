@@ -1044,7 +1044,7 @@ def _destinations(http: list[dict], ev: list[dict], ip_to_name: dict[str, str], 
 
 def _dns_log_status(dns_log: dict, folded: int) -> dict:
     """What the report says about the DNS log itself: whether there was one, and if not, why not."""
-    keys = ("status", "why", "address", "upstream", "namespace", "records", "capped", "lines_dropped")
+    keys = ("status", "why", "address", "upstream", "namespace", "records", "capped", "lines_dropped", "lost")
     out = {k: dns_log[k] for k in keys if k in dns_log}
     out.setdefault("status", "off")
     out["folded_contacts"] = folded

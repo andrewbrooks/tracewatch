@@ -235,6 +235,36 @@ rule(
     "Check the destination and the process; this is also what hiding traffic from an inspecting proxy looks like.",
 )
 rule(
+    "dns-lookup-no-connection",
+    "Lookup with no connection",
+    "network",
+    "info",
+    "synthetic",
+    "A process looked up a name, got addresses back, and the run contains no connection to any of them.",
+    "Why it did not connect: the lookup may have been a check, a cache warm-up, a failed or abandoned attempt, or a "
+    "connection the recorder could not see (another protocol, a different address family).",
+    ["programs that only test whether a name resolves", "prefetching resolvers and browsers", "getent and host"],
+    "Open the lookup and its process; see whether the same process connected elsewhere afterwards.",
+)
+rule(
+    "connection-skipped-resolver",
+    "Connection skipped the resolver",
+    "network",
+    "info",
+    "synthetic",
+    "A process connected to an address that no lookup in this run returned, so it did not learn the address from the "
+    "recorded resolver.",
+    "Where the address came from. Only a lookup through the run's own resolver is visible; the address may be "
+    "hard-coded, read from a file, or resolved some other way.",
+    [
+        "addresses in /etc/hosts or a configuration file",
+        "an application's own DNS cache or built-in resolver (DNS over HTTPS)",
+        "connections made to an IP address given on the command line",
+    ],
+    "Check the process's command line and configuration for the address; compare with the lookups in the DNS tab.",
+    note="Only reported when the DNS log was active and complete (not capped, no lookups lost).",
+)
+rule(
     "tls-client-rejected",
     "Client refused the recorder's certificate",
     "network",

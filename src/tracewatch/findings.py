@@ -6,12 +6,26 @@ Severities: info < low < medium < high."""
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from collections.abc import Iterable
 
 from .findings_catalog import CATALOG
 from .plural import pl
+
+
+def canon_ip(s: str) -> str | None:
+    """An address in one spelling, so two sources can be compared: IPv6 in its shortest form, an IPv4-mapped IPv6
+    address as the IPv4 address it carries. None if `s` is not an address."""
+    try:
+        ip = ipaddress.ip_address(s)
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ip)
+
 
 SEV_ORDER = {"info": 0, "low": 1, "medium": 2, "high": 3}
 PER_RULE_CAP = 25  # a rule firing hundreds of times (bash -c) is summarised, not listed 500 times
@@ -131,8 +145,9 @@ class _Rules:
         evidence: list[str],
         extra_procs: Iterable[str | None] = (),
         detail: str = "",
+        connection: str | None = None,
     ) -> None:
-        """Record one finding. `evidence` is the ids of the events it rests on; the processes involved come from those
+        """Record one finding. `connection` ("addr:port") ties findings about the same connection together. `evidence` is the ids of the events it rests on; the processes involved come from those
         events and from `extra_procs`, and the finding's time is the earliest evidence."""
         ev_by_id = self.ev_by_id
         procs_ = []
@@ -155,6 +170,7 @@ class _Rules:
                 "events": evidence,
                 "procs": procs_,
                 "t": t,
+                "connection": connection,
             }
         )
 
@@ -283,6 +299,7 @@ class _Rules:
                 "settings, or NO_PROXY matched). The kernel trace shows the connection; its content was NOT recorded.",
                 evid[:50],
                 detail=pl(u["count"], "connection"),
+                connection=f"{canon_ip(u['dst']) or u['dst']}:{u['port']}",
             )
         for r in model["integrity"].get("tls_rejected", []):
             add(
@@ -297,6 +314,59 @@ class _Rules:
                     :50
                 ],
                 detail=pl(r["count"], "connection") + (f": {r['error']}" if r.get("error") else ""),
+            )
+
+    def dns_rules(self) -> None:
+        """Findings that need the DNS log: names looked up and never connected to, and connections made to addresses no
+        lookup returned. Both are information to read, not accusations; neither runs without an active log."""
+        dns = self.model["dns"]
+        log = dns["log"]
+        if log["status"] != "active":
+            return
+        self._lookup_without_connection(dns)
+        if not (log.get("capped") or log.get("lost")):  # a log that missed lookups would make this rule invent hits
+            self._connection_skipped_resolver(dns)
+
+    def _lookup_without_connection(self, dns: dict) -> None:
+        """One finding per name that resolved to an address nothing in the run connected to."""
+        by_name: dict[str, list[dict]] = {}
+        for lk in dns["lookups"]:
+            if lk["followed"] is False:
+                by_name.setdefault(lk["name"], []).append(lk)
+        for name, lks in sorted(by_name.items()):
+            self.add(
+                "dns-lookup-no-connection",
+                "info",
+                "network",
+                f"Looked up {name}, never connected",
+                self.why_of("dns-lookup-no-connection"),
+                [lk["event"] for lk in lks][:50],
+                detail=pl(len(lks), "lookup"),
+            )
+
+    def _connection_skipped_resolver(self, dns: dict) -> None:
+        """Direct connections to an address that no lookup of this run, and no proxied request, ever returned."""
+        known = {canon_ip(ip) for ip in dns["ip_names"]}
+        for lk in dns["lookups"]:
+            known.update(canon_ip(a) for a in lk["answers"])
+        for dest in self.model["destinations"]:
+            ip = canon_ip(dest["ip"] or "")
+            if dest["via"] != "direct" or dest["loopback"] or ip is None or ip in known:
+                continue
+            evid = [
+                e["id"]
+                for e in self.events
+                if e["kind"] == "tcp" and canon_ip(e["detail"]["dst"]) == ip and e["detail"]["port"] == dest["port"]
+            ]
+            self.add(
+                "connection-skipped-resolver",
+                "info",
+                "network",
+                f"Connected to {ip}:{dest['port']} without a lookup",
+                self.why_of("connection-skipped-resolver"),
+                evid[:50],
+                detail=pl(dest["requests"], "connection"),
+                connection=f"{ip}:{dest['port']}",
             )
 
     def http_rules(self) -> None:
@@ -639,6 +709,12 @@ class _Rules:
         out.sort(key=lambda f: (-SEV_ORDER[f["severity"]], f["t"], f["rule"]))
         for i, f in enumerate(out, 1):
             f["id"] = f"f{i}"
+        by_connection: dict[str, list[str]] = {}
+        for f in out:
+            if f["connection"]:
+                by_connection.setdefault(f["connection"], []).append(f["id"])
+        for f in out:
+            f["related"] = [i for i in by_connection.get(f.pop("connection"), []) if i != f["id"]]
         return out
 
 
@@ -647,6 +723,7 @@ def find(model: dict) -> list[dict]:
     r = _Rules(model)
     r.file_rules()
     r.proxy_rules()
+    r.dns_rules()
     r.http_rules()
     r.websocket_rules()
     r.process_event_rules()
