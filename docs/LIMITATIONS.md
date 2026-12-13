@@ -19,8 +19,36 @@ tracewatch is an experiment, not a security product. This is what it does not do
   before the recorder looks. Redaction recognises known secret shapes; it is not a guarantee that no secret is stored,
   so treat `files.jsonl` like the rest of the recording.
 - **DNS:** names the proxy resolved are exact. For a process that resolves a name itself, only the contact with the
-  resolver is visible, not the name.
+  resolver is visible, not the name, unless the DNS log is on (see below).
 - **No syscall-level behaviour** beyond process start/exit, connects, sends and the watched opens.
+
+## The DNS log (`--dns-log`, off by default)
+
+With `--dns-log` the recorder runs a small forwarding resolver in a container and points the target at it, so every
+lookup the target tree makes through the system resolver is recorded with its name, type, answers and result, and the
+process that asked. What that does not cover:
+
+- **The target does not run in an ordinary environment.** It is started in a user and mount namespace so that
+  `/etc/resolv.conf` can point at the resolver. The process tree is the same, but programs that need real privilege
+  behave differently there (`sudo` and `ping` do not work as usual), and the target's capabilities are dropped. This is
+  why the log is opt-in.
+- **Only lookups through the system resolver are seen.** A program with a hard-coded resolver address, DNS over HTTPS
+  or TLS, or its own resolver library bypasses the log. The kernel trace still shows contact with another resolver,
+  and the report lists it.
+- **Not tested:** DNS over HTTPS, statically linked and Go binaries that do their own resolution, and `nscd` or
+  `systemd-resolved` NSS modules.
+- **Attribution can fail.** A client that sends a query and exits before the resolver looks it up is shown as
+  unattributed. The resolver needs `SYS_PTRACE` and `DAC_READ_SEARCH` to match a query to a process.
+- **Lookup times use the same clock alignment as proxy records.** With no proxied traffic in the run, the alignment
+  falls back to the start of the run and can be about a second off on WSL2, so the report does not use the order of a
+  lookup and a connection to decide whether one followed the other.
+- **Redaction is best-effort.** Names are lowercased by the resolver and checked against known secret shapes; a secret
+  embedded in a host name in an unusual shape would be stored.
+- **User namespaces can be restricted** (for example by AppArmor on Ubuntu 24.04). The run then continues without the
+  log and the report says why.
+- **The first run pulls the resolver image** (pinned by digest), so it needs network access once.
+- **"Connection skipped the resolver"** fires only when the log was active and complete. Addresses from `/etc/hosts`,
+  a configuration file or an application's own cache look the same as a hard-coded address.
 
 ## Where attribution can be wrong or missing
 

@@ -38,6 +38,7 @@ policy, the target is stopped or left running unrecorded. `tracewatch sweep` fin
 |---|---|
 | `flows.jsonl` | One record per proxy event: connections, requests, results, TLS facts, DNS answers, websocket messages |
 | `tracee.jsonl` | Kernel events from Tracee |
+| `dns.jsonl` | With `--dns-log`: one record per lookup the target made (name, type, answers, result, asking pid) |
 | `events.jsonl` | The recorder's own log: component starts and deaths, caps, heartbeats |
 | `files.jsonl` | What the target left in files it created or wrote on the watched paths (see below) |
 | `manifest.json` | Command, versions, policy, limits, status |

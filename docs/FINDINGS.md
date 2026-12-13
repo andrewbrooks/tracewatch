@@ -23,8 +23,8 @@ fired on a real recording made with this project (**observed**) or has only been
 | [`credentials-in-requests`](#credentials-in-requests) | exposure | info | observed on a real recording |
 | [`secrets-redacted`](#secrets-redacted) | exposure | info | observed on a real recording |
 | [`recording-integrity`](#recording-integrity) | integrity | medium | observed on a real recording |
-| [`connection-skipped-resolver`](#connection-skipped-resolver) | network | info | synthetic only |
-| [`dns-lookup-no-connection`](#dns-lookup-no-connection) | network | info | synthetic only |
+| [`connection-skipped-resolver`](#connection-skipped-resolver) | network | info | observed on a real recording |
+| [`dns-lookup-no-connection`](#dns-lookup-no-connection) | network | info | observed on a real recording |
 | [`large-upload`](#large-upload) | network | low | observed on a real recording |
 | [`raw-ip-destination`](#raw-ip-destination) | network | low | synthetic only |
 | [`scanner-or-tunnel-tool`](#scanner-or-tunnel-tool) | network | medium | observed on a real recording |
@@ -237,7 +237,7 @@ A component of the recorder died, a cap was hit, or traffic bypassed the proxy, 
 
 ## connection-skipped-resolver
 
-**Connection skipped the resolver** · network · default severity info · synthetic only (tested on fabricated events)
+**Connection skipped the resolver** · network · default severity info · observed on a real recording
 
 A process connected to an address that no lookup in this run returned, so it did not learn the address from the recorded resolver.
 
@@ -255,7 +255,7 @@ A process connected to an address that no lookup in this run returned, so it did
 
 ## dns-lookup-no-connection
 
-**Lookup with no connection** · network · default severity info · synthetic only (tested on fabricated events)
+**Lookup with no connection** · network · default severity info · observed on a real recording
 
 A process looked up a name, got addresses back, and the run contains no connection to any of them.
 

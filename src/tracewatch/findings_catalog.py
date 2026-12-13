@@ -239,7 +239,7 @@ rule(
     "Lookup with no connection",
     "network",
     "info",
-    "synthetic",
+    "observed",
     "A process looked up a name, got addresses back, and the run contains no connection to any of them.",
     "Why it did not connect: the lookup may have been a check, a cache warm-up, a failed or abandoned attempt, or a "
     "connection the recorder could not see (another protocol, a different address family).",
@@ -251,7 +251,7 @@ rule(
     "Connection skipped the resolver",
     "network",
     "info",
-    "synthetic",
+    "observed",
     "A process connected to an address that no lookup in this run returned, so it did not learn the address from the "
     "recorded resolver.",
     "Where the address came from. Only a lookup through the run's own resolver is visible; the address may be "
