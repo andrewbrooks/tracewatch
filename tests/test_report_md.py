@@ -1,9 +1,11 @@
 """The Markdown report: structure, honesty, and resistance to hostile strings."""
 
+import json
 import re
 
-from test_model import T0, S, build, execev, exitev, make_run, proxy_data, tcpev, tree_events
+from test_model import OFF, T0, S, build, execev, exitev, make_run, proxy_data, tcpev, tree_events
 
+from tracewatch import dnslog
 from tracewatch.report_md import code, render, size, ts, txt
 
 
@@ -119,3 +121,46 @@ def test_strip_code_helper_is_correct_so_the_hostile_test_means_something():
 def test_empty_run_renders_without_error(tmp_path):
     md = render_run(tmp_path, [])
     assert "_none recorded_" in md and "## Process tree" in md
+
+
+def dns_log_markdown(tmp_path, dns_log, records=()):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    d = make_run(
+        tmp_path, tree_events() + [tcpev(3, 102, 2, T0 + 2.6 * S, "93.184.216.34", 443)], manifest={"dns_log": dns_log}
+    )
+    lines = [
+        {"t_wall_ns": 1, "t_mono_ns": T0 + int(at * S) - OFF, "proto": "udp", "pid": pid, "src_port": 1, "name": name,
+         "qtype": "A", "result": result, "answers": answers}
+        for at, pid, name, answers, result in records
+    ]  # fmt: skip
+    (d / "dns.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    return render(build(d))
+
+
+def test_the_dns_section_lists_logged_lookups_and_says_what_the_log_cannot_see(tmp_path):
+    md = dns_log_markdown(
+        tmp_path,
+        {"status": "active", "address": "127.77.1.2", "namespace": {"caveat": dnslog.NAMESPACE_CAVEAT}},
+        [
+            (2.5, 102, "api.example.com", ["93.184.216.34"], "ok"),
+            (2.6, None, "who.example", ["1.2.3.4"], "ok"),
+            (2.7, 102, "gone.invalid", [], "nxdomain"),
+        ],
+    )
+    section = md.split("## DNS and name resolution")[1].split("\n## ")[0]
+    assert "The DNS log was on" in section and "resolver of its own" in section
+    assert dnslog.NAMESPACE_CAVEAT in section  # the report says what running the target in a namespace changes
+    assert "| Connected |" in section
+    rows = [ln for ln in section.splitlines() if "api.example.com" in ln or "who.example" in ln or "gone.invalid" in ln]
+    assert len(rows) == 3
+    assert "unattributed" in next(ln for ln in rows if "who.example" in ln)
+    assert "yes" in next(ln for ln in rows if "api.example.com" in ln)  # connected to its answer
+    assert "no" in next(ln for ln in rows if "who.example" in ln)
+    assert "nxdomain" in next(ln for ln in rows if "gone.invalid" in ln)
+
+
+def test_the_dns_section_says_why_the_log_was_unavailable_or_off(tmp_path):
+    unavailable = dns_log_markdown(tmp_path / "u", {"status": "unavailable", "why": "no IPv4 nameserver"})
+    assert "could not be provided" in unavailable and "no IPv4 nameserver" in unavailable
+    off = dns_log_markdown(tmp_path / "o", {"status": "off"})
+    assert "was not on" in off and "Connected" not in off

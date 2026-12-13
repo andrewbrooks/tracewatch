@@ -116,16 +116,37 @@ function dnsView() {
   const contacts = vtable({ label: 'Resolver contacts', empty: 'No process contacted a resolver', maxHeight: '300px', minWidth: '560px',
     cols: [{ key: 'p', label: 'Process', w: 'minmax(160px,1fr)', render: c => c.proc ? procLink(c.proc) : 'unattributed', sort: c => c.proc || '' }, { key: 'r', label: 'Resolver', w: 'minmax(160px,1fr)', cls: 'mono cell', render: c => c.resolver, sort: c => c.resolver }, { key: 'c', label: 'Times', w: '70px', cls: 'num', render: c => c.count, sort: c => c.count }, { key: 't', label: 'First', w: '80px', cls: 'num', render: c => fmtAt(c.first_t), sort: c => c.first_t }],
     rows: () => d.resolver_contacts.filter(c => procOk(c.proc) && qmatch(c.resolver, c.proc ? pLabel(c.proc) : '')), defaultSort: 't', defaultDir: 1, onSelect: c => c.proc && setState({ sel: { type: 'proc', id: c.proc } }) });
+  const log = d.log, logOn = log.status === 'active';
+  const LOG_TEXT = { active: 'Every lookup the target tree made through the system resolver is listed below, with the process that made it. A program with a resolver of its own (a hardcoded address, DNS over HTTPS) is not covered.',
+    unavailable: 'The DNS log could not be provided for this run' + (log.why ? ': ' + log.why + '.' : '.') + ' The run was recorded without it.', off: 'The DNS log was not on for this run (record with --dns-log to log every lookup a process makes).' };
+  const logCard = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h3', null, 'DNS log'), h('span', { class: 'pill ' + (logOn ? 'ok' : 'warn') }, logOn ? 'on' : log.status === 'unavailable' ? 'unavailable' : 'off')),
+    h('div', { class: 'card-b' }, h('p', { style: { margin: '0 0 6px' } }, LOG_TEXT[log.status] || LOG_TEXT.off),
+      logOn && log.namespace ? h('p', { class: 'muted', style: { margin: '0' } }, log.namespace.caveat) : null,
+      logOn && log.capped ? h('p', { class: 'muted', style: { margin: '6px 0 0' } }, 'The log reached its size cap: later lookups are not listed.') : null));
+  const lookups = vtable({ label: 'Lookups made by processes', empty: 'No lookups were logged', maxHeight: '420px', minWidth: '760px', rowHeight: 32,
+    cols: [{ key: 't', label: 'At', w: '82px', cls: 'num', render: x => fmtAt(x.t), sort: x => x.t },
+      { key: 'p', label: 'Process', w: 'minmax(130px,.8fr)', render: x => x.proc ? procLink(x.proc) : h('span', { class: 'muted', title: x.pid ? 'pid ' + x.pid + ' is not a process of this recording' : 'the resolver could not tell which process sent it' }, 'unattributed'), sort: x => x.proc || '' },
+      { key: 'n', label: 'Name', w: 'minmax(180px,1.4fr)', cls: 'mono cell', render: x => x.name || '(malformed)', sort: x => x.name || '' },
+      { key: 'ty', label: 'Type', w: '64px', cls: 'mono', render: x => x.qtype || '', sort: x => x.qtype || '' },
+      { key: 'r', label: 'Result', w: '96px', render: x => x.result === 'ok' ? h('span', { class: 'pill ok' }, 'ok') : h('span', { class: 'pill warn' }, x.result), sort: x => x.result },
+      { key: 'a', label: 'Answers', w: 'minmax(160px,1.2fr)', cls: 'mono cell', render: x => x.answers.join(', ') },
+      { key: 'f', label: 'Connected', w: '92px', render: x => x.followed === null ? h('span', { class: 'muted', title: 'no address to connect to' }, '—') : x.followed ? 'yes' : h('span', { class: 'pill' }, 'no'), sort: x => x.followed === null ? -1 : +x.followed }],
+    defaultSort: 't', defaultDir: 1,
+    rows: () => d.lookups.filter(x => procOk(x.proc) && inRange(x.t) && qmatch(x.name, x.qtype, x.result, x.answers.join(' '), x.proc ? pLabel(x.proc) : '')),
+    onSelect: x => setState({ sel: { type: 'event', id: x.event } }), isSelected: x => S.sel && S.sel.type === 'event' && S.sel.id === x.event });
+  const lookupsCard = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h3', null, 'Lookups made by processes'), h('span', { class: 'cnt' }, fmtN(d.lookups.length)), h('span', { class: 'sp' }), lookups.count), h('div', { class: 'card-b' }, h('p', { class: 'muted', style: { margin: '0 0 8px' } }, 'Connected: the run connected to an address returned for this name (any record type), or sent the proxy a request for it.'), lookups.el));
   const limits = h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h3', null, 'What this view can and cannot show')), h('div', { class: 'card-b' },
     h('div', { class: 'kv', style: { gridTemplateColumns: '170px 1fr' } },
       h('div', { class: 'k2' }, 'Names the proxy resolved'), h('div', { class: 'v2' }, h('span', { class: 'pill ok' }, 'exact'), ' For proxied traffic the proxy does the lookup, so the name asked for and the address returned are known exactly (top table).'),
-      h('div', { class: 'k2' }, 'Lookups a process makes'), h('div', { class: 'v2' }, h('span', { class: 'pill warn' }, 'contact only'), ' When a program resolves a name itself (getaddrinfo, nscd, a DNS socket) only the contact with the resolver is visible. The query name is not: packet capture is unavailable here.'),
+      h('div', { class: 'k2' }, 'Lookups a process makes'), logOn ? h('div', { class: 'v2' }, h('span', { class: 'pill ok' }, 'logged'), ' The DNS log records the name, type and answer of each lookup, and the process that sent it, unless that process uses a resolver of its own. Contacts with any other resolver are listed under "Resolver contacts".')
+        : h('div', { class: 'v2' }, h('span', { class: 'pill warn' }, 'contact only'), ' When a program resolves a name itself (getaddrinfo, nscd, a DNS socket) only the contact with the resolver is visible. The query name is not: packet capture is unavailable here.'),
       h('div', { class: 'k2' }, 'Address-selection probes'), h('div', { class: 'v2' }, h('span', { class: 'pill' }, fmtN(d.lookup_probes)), ' UDP connect() calls that follow a lookup. libc uses them to sort the returned addresses; no packets are sent, so they are hidden from the network views.'),
       h('div', { class: 'k2' }, 'Encrypted DNS and QUIC'), h('div', { class: 'v2' }, 'DNS over HTTPS appears as ordinary HTTPS to the resolver. UDP payloads, including QUIC / HTTP/3, are never recorded.'))));
-  const root = viewShell('dns', 'DNS & name resolution', 'Which names were looked up, what they resolved to, and which processes talked to a resolver.', h('div', { class: 'grid' }, limits,
+  const root = viewShell('dns', 'DNS & name resolution', 'Which names were looked up, what they resolved to, and which processes talked to a resolver.', h('div', { class: 'grid' }, logCard, limits, logOn || d.lookups.length ? lookupsCard : null,
     h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h3', null, 'Resolved by the proxy'), h('span', { class: 'cnt' }, fmtN(d.resolved.length)), h('span', { class: 'sp' }), resolved.count), h('div', { class: 'card-b' }, resolved.el)),
     h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h3', null, 'Resolver contacts by processes'), h('span', { class: 'cnt' }, fmtN(d.resolver_contacts.length)), h('span', { class: 'sp' }), contacts.count), h('div', { class: 'card-b' }, contacts.el))));
-  root.onShow = () => { resolved.refresh(); contacts.refresh(); }; onState(() => { if (root.classList.contains('on')) { resolved.refresh(); contacts.refresh(); } });
+  const refreshAll = () => { lookups.refresh(); resolved.refresh(); contacts.refresh(); };
+  root.onShow = refreshAll; onState(() => { if (root.classList.contains('on')) refreshAll(); });
   return root;
 }
 
