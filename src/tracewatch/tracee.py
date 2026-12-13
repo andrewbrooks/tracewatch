@@ -190,9 +190,14 @@ class Collector(threading.Thread):
         max_bytes: int | None = None,
         keep: Callable[[bytes], bool] | None = None,
         tap: Callable[[bytes], None] | None = None,
+        image: str = IMAGE,
+        base_flags: list[str] | None = None,
     ) -> None:
         super().__init__(daemon=True, name="tracee-collector")
         self.run_id, self.container, self.tracee_args = run_id, container, tracee_args
+        # The same attached, log-driver-none, redact-before-write pump also serves the DNS resolver container: it only
+        # differs in the image, the docker flags before it, and the arguments after it.
+        self.image, self.base_flags = image, _BASE if base_flags is None else base_flags
         self.out, self.err = out, err
         self.transform = transform  # bytes line -> bytes line (redaction); applied BEFORE the write
         self.redaction_failures = 0
@@ -227,8 +232,8 @@ class Collector(threading.Thread):
                 f"tracewatch.run={self.run_id}",
                 "--log-driver",
                 "none",
-                *_BASE,
-                IMAGE,
+                *self.base_flags,
+                self.image,
                 *self.tracee_args,
             ],
             stdout=subprocess.PIPE,

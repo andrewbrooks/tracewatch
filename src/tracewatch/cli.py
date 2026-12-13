@@ -20,6 +20,8 @@ def _add_record_arguments(r: argparse.ArgumentParser) -> None:
     r.add_argument("--max-flows-mb", type=float, default=256, help="hard cap on flows.jsonl: nothing more is written")
     r.add_argument("--soft-flows-mb", type=float, default=64, help="soft cap on flows.jsonl: bodies stop being stored")
     r.add_argument("--max-tracee-mb", type=float, default=256, help="hard cap on tracee.jsonl")
+    r.add_argument("--dns-log", action="store_true", help="also log every DNS lookup the target makes (needs Docker)")
+    r.add_argument("--max-dns-mb", type=float, default=64, help="hard cap on dns.jsonl")
     r.add_argument("--body-cap", type=int, default=8192, help="stored characters per body (after redaction)")
     r.add_argument(
         "--on-recorder-death",
@@ -126,6 +128,8 @@ def _record(a: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             max_flows_bytes=int(a.max_flows_mb * 1048576),
             soft_flows_bytes=int(a.soft_flows_mb * 1048576),
             max_tracee_bytes=int(a.max_tracee_mb * 1048576),
+            dns_log=a.dns_log,
+            max_dns_bytes=int(a.max_dns_mb * 1048576),
             body_cap=a.body_cap,
             on_recorder_death=a.on_recorder_death,
             on_component_loss=a.on_component_loss,

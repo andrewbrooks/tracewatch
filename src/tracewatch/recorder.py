@@ -22,7 +22,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, TypedDict
 
-from . import __version__, tracee
+from . import __version__, dnslog, tracee
 from .clock import stamp
 from .filecapture import FILES, FileCapture
 from .procinfo import start_ticks
@@ -66,6 +66,8 @@ class Options:
     ws_max_records: int = 10000  # websocket message records per connection (the rest are only counted)
     ws_budget_chars: int = 262144  # stored websocket message text per connection
     ws_msg_cap: int = 2048  # stored characters per websocket message
+    dns_log: bool = False  # run the logging resolver (see dnslog.py)
+    max_dns_bytes: int = 64 * 1024 * 1024
     quiet: bool = False
 
 
@@ -163,6 +165,7 @@ class _Recording:
         self.procs: dict[str, subprocess.Popen] = {}
         self.cname = f"tw-{self.run.run_id}"
         self.collector: tracee.Collector | None = None
+        self.dns: dnslog.DnsLog | None = None
         self.filecap: FileCapture | None = None
         self.root: subprocess.Popen | None = None
         self.kill_deadline: list[float] = []  # set once the target has been asked to stop on our initiative
@@ -186,11 +189,13 @@ class _Recording:
                 "max_flows_bytes": o.max_flows_bytes,
                 "soft_flows_bytes": o.soft_flows_bytes,
                 "max_tracee_bytes": o.max_tracee_bytes,
+                "max_dns_bytes": o.max_dns_bytes,
                 "body_cap_chars": o.body_cap,
                 "ws_max_records": o.ws_max_records,
                 "ws_budget_chars": o.ws_budget_chars,
                 "ws_msg_cap": o.ws_msg_cap,
             },
+            "dns_log": {"status": "requested" if o.dns_log else "off"},
             "lost_components": self.lost,
             "degraded": False,
             "versions": {"mitmproxy": mv.VERSION, "tracee": {"image": tracee.IMAGE, "pending": True}},
@@ -237,6 +242,8 @@ class _Recording:
                 p.kill()
         if self.collector:
             self.collector.stop()
+        if self.dns:
+            self.dns.stop()
         tracee.remove(self.cname)
         self.run.remove_ca_private_material()
         self.m.update(status="failed_to_start", why=why, ended=stamp())
@@ -256,6 +263,7 @@ class _Recording:
         run, ev, caps_hit = self.run, self.ev, self.caps_hit
         found = [f"proxy:{lv}" for lv in ("soft", "hard") if run.p(f"flags/flows_{lv}_cap").exists()]
         found += ["tracee:hard"] if collector.capped else []
+        found += ["dns:hard"] if self.dns and self.dns.collector.capped else []
         for c in found:
             if c not in caps_hit:
                 caps_hit.append(c)
@@ -324,6 +332,25 @@ class _Recording:
         self.m["mitm_pid"] = mitm_pid
         self.m["mitm_start_ticks"] = start_ticks(mitm_pid)
         run.write_manifest(self.m)
+        return None
+
+    # ---- stage 1b: the logging resolver (optional: its absence is recorded, never fatal)
+    def start_resolver(self) -> int | None:
+        """Stage 1b: start the DNS-log resolver if one was asked for. If it cannot be provided the run goes on without
+        it and the manifest says why. Always returns None."""
+        if not self.o.dns_log:
+            return None
+        self.say("starting the DNS log...")
+        try:
+            self.dns = dnslog.start(self.run, self.run.run_id, self.redactor, self.o.max_dns_bytes)
+        except dnslog.Unavailable as e:
+            self.m["dns_log"] = {"status": "unavailable", "why": str(e)}
+            self.ev.emit("dns_log_unavailable", why=str(e))
+            self.say(f"the DNS log is unavailable ({e}); the run goes on without it")
+        else:
+            self.m["dns_log"] = {"status": "active", "address": self.dns.address, "upstream": self.dns.upstream}
+            self.ev.emit("component_started", component="resolver", container=self.dns.name, address=self.dns.address)
+        self.run.write_manifest(self.m)
         return None
 
     # ---- stage 2: the target, started but held until the kernel tracer is attached
@@ -422,6 +449,9 @@ class _Recording:
                     self.lose("tracee", collector_error=collector.error)
                 elif not collector.is_alive():
                     self.lose("tracee-collector", error=collector.error)
+                if self.dns and "resolver" not in self.lost and not self.dns.running():
+                    # the target is using it: with the resolver gone its lookups fail, so this is not a quiet loss
+                    self.lose("resolver", collector_error=self.dns.collector.error)
             self.note_caps(collector)
             if self.kill_deadline and now > self.kill_deadline[0] and root.poll() is None:
                 ev.emit("target_killed", why="did not exit after SIGTERM")
@@ -470,6 +500,9 @@ class _Recording:
                 procs["mitm"].wait(timeout=5)
             except subprocess.TimeoutExpired:
                 procs["mitm"].kill()
+        if self.dns:
+            self.dns.stop()
+            m["dns_log"] = {**self.dns.summary(), **({"lost": True} if "resolver" in lost else {})}
         self.note_caps(collector)
         summaries = last_records(run.p(FLOWS), {"redaction_summary", "cap_summary"})
         removed = run.remove_ca_private_material()
@@ -506,7 +539,7 @@ class _Recording:
     def run_all(self) -> int:
         """Run the stages in order. A start failure returns its exit code at once; otherwise this returns the exit code
         from teardown."""
-        for stage in (self.start_proxy, self.hold_root, self.start_tracee):
+        for stage in (self.start_proxy, self.start_resolver, self.hold_root, self.start_tracee):
             failed = stage()
             if failed is not None:
                 return failed
