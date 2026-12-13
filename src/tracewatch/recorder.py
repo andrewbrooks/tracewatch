@@ -348,7 +348,12 @@ class _Recording:
             self.ev.emit("dns_log_unavailable", why=str(e))
             self.say(f"the DNS log is unavailable ({e}); the run goes on without it")
         else:
-            self.m["dns_log"] = {"status": "active", "address": self.dns.address, "upstream": self.dns.upstream}
+            self.m["dns_log"] = {
+                "status": "active",
+                "address": self.dns.address,
+                "upstream": self.dns.upstream,
+                "namespace": {"user": True, "mount": True, "caveat": dnslog.NAMESPACE_CAVEAT},
+            }
             self.ev.emit("component_started", component="resolver", container=self.dns.name, address=self.dns.address)
         self.run.write_manifest(self.m)
         return None
@@ -370,7 +375,10 @@ class _Recording:
         # PDEATHSIG is kept across exec, so it still applies to the user's command after the wrapper execs it.
         # It is delivered when the recorder's thread that spawned the root dies, i.e. on any recorder death.
         guard = ["setpriv", "--pdeathsig", "SIGTERM"] if o.on_recorder_death == "stop" else []
-        self.root = subprocess.Popen([*guard, "bash", "-c", WRAP, "_", str(run.p("flags")), *o.argv], env=env)
+        command = ["bash", "-c", WRAP, "_", str(run.p("flags")), *o.argv]
+        if self.dns:  # the target looks names up through our resolver: same process, different /etc/resolv.conf
+            command = dnslog.wrap_command(self.dns.resolv_conf, command, os.getuid(), os.getgid())
+        self.root = subprocess.Popen([*guard, *command], env=env)
         m["root_pid"] = self.root.pid
         m["root_start_ticks"] = start_ticks(self.root.pid)
         self.ev.emit("root_held", pid=self.root.pid)

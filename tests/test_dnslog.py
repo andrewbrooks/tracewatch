@@ -2,7 +2,9 @@
 how the container is configured, redaction, and what the recorder does when the log cannot be provided. No Docker."""
 
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -165,6 +167,7 @@ def stubbed(monkeypatch):
     monkeypatch.setattr(tracee, "stop_and_remove", lambda name, grace=3: gone.append(("stop", name)))
     monkeypatch.setattr(tracee, "remove", lambda name: gone.append(("rm", name)))
     monkeypatch.setattr(tracee, "container_running", lambda name: True)
+    monkeypatch.setattr(dnslog, "probe_namespace", lambda conf, address: None)  # the real probe has its own tests
     return gone
 
 
@@ -227,11 +230,13 @@ def test_an_unavailable_log_is_recorded_and_the_run_goes_on(tmp_path, monkeypatc
 
 
 def test_a_started_log_is_recorded_in_the_manifest_and_events(tmp_path, monkeypatch):
-    fake = dnslog.DnsLog("tw-r-dns", "127.77.1.2", "10.0.0.1", collector=None)  # type: ignore[arg-type]
+    fake = dnslog.DnsLog("tw-r-dns", "127.77.1.2", "10.0.0.1", collector=None, resolv_conf=Path("/x/resolv.conf"))  # type: ignore[arg-type]
     monkeypatch.setattr(dnslog, "start", lambda *a, **k: fake)
     rec = make_recording(tmp_path, dns_log=True)
     rec.start_resolver()
-    assert rec.dns is fake and rec.m["dns_log"] == {"status": "active", "address": "127.77.1.2", "upstream": "10.0.0.1"}
+    got = rec.m["dns_log"]
+    assert rec.dns is fake and (got["status"], got["address"], got["upstream"]) == ("active", "127.77.1.2", "10.0.0.1")
+    assert got["namespace"]["caveat"] == dnslog.NAMESPACE_CAVEAT  # the manifest says what the namespace changes
     started = [e for e in events(rec) if e["kind"] == "component_started"]
     assert started and started[0]["component"] == "resolver" and started[0]["address"] == "127.77.1.2"
 
@@ -278,3 +283,135 @@ def test_a_resolver_that_stays_up_is_not_reported(tmp_path, monkeypatch):
     rec.o = recorder.Options(argv=["true"], runs_root=tmp_path)
     supervise(rec, monkeypatch, tty=False)
     assert rec.lost == []
+
+
+# ---------------------------------------------------------------------------------------------------- the namespace
+def test_wrap_command_keeps_every_argument_a_separate_element():
+    argv = ["bash", "-c", "echo $HOME; rm -rf *", "_", "/run/flags", "curl", "--data", "a b'c\"d"]
+    cmd = dnslog.wrap_command(Path("/run/dns/resolv.conf"), argv, 1000, 1001)
+    assert cmd[:8] == ["unshare", "--user", "--map-user=1000", "--map-group=1001", "--keep-caps", "--mount", "sh", "-c"]
+    assert cmd[8] == dnslog.NAMESPACE_SCRIPT and cmd[9] == "/run/dns/resolv.conf"
+    assert cmd[10:] == argv  # nothing is joined, quoted or interpreted: the target's argv arrives exactly as given
+
+
+def test_the_namespace_keeps_the_users_own_uid_and_drops_every_capability():
+    script = dnslog.NAMESPACE_SCRIPT
+    assert "mount --bind" in script and "/etc/resolv.conf" in script
+    for flag in ("--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all"):
+        assert flag in script
+    assert script.endswith('"$@"')  # exec'd, so the target keeps the pid of the first command
+
+
+class Ran:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def probe_with(monkeypatch, result):
+    def fake_run(cmd, **kw):
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(dnslog.subprocess, "run", fake_run)
+    return dnslog.probe_namespace(Path("/x/resolv.conf"), "127.77.1.2")
+
+
+def test_probe_accepts_the_expected_view(monkeypatch):
+    uid = dnslog.os.getuid()
+    assert probe_with(monkeypatch, Ran(stdout=f"{uid} 0000000000000000 nameserver 127.77.1.2\n")) is None
+
+
+def test_probe_reports_a_system_that_forbids_user_namespaces(monkeypatch):
+    why = probe_with(monkeypatch, Ran(1, stderr="unshare: unshare failed: Operation not permitted\n"))
+    assert why is not None and "Operation not permitted" in why and "namespace" in why
+
+
+def test_probe_reports_a_missing_tool_by_name(monkeypatch):
+    why = probe_with(monkeypatch, FileNotFoundError(2, "No such file", "setpriv"))
+    assert why is not None and "setpriv is not installed" in why
+
+
+def test_probe_reports_a_hang(monkeypatch):
+    why = probe_with(monkeypatch, dnslog.subprocess.TimeoutExpired("unshare", 15))
+    assert why is not None and "more than 15 s" in why
+
+
+@pytest.mark.parametrize(
+    "seen",
+    [
+        "0 0000000000000000 nameserver 127.77.1.2",  # the uid changed (a root mapping)
+        "1000 000001ffffffffff nameserver 127.77.1.2",  # capabilities were not dropped
+        "1000 0000000000000000 nameserver 203.0.113.53",  # the bind mount did not take effect
+    ],
+)
+def test_probe_rejects_a_view_that_differs_from_what_the_target_must_see(monkeypatch, seen):
+    seen = seen.replace("1000", str(dnslog.os.getuid()), 1) if seen.startswith("1000") else seen
+    why = probe_with(monkeypatch, Ran(stdout=seen + "\n"))
+    assert why is not None and "namespace test saw" in why
+
+
+def test_the_real_namespace_works_here_or_says_why_not(tmp_path):
+    conf = tmp_path / "resolv.conf"
+    conf.write_text("nameserver 127.77.9.9\n")
+    why = dnslog.probe_namespace(conf, "127.77.9.9")
+    if why is not None:
+        pytest.skip(f"this machine cannot run the namespace (the probe says so, which is its job): {why}")
+    cmd = dnslog.wrap_command(conf, ["sh", "-c", "echo $$ > pidfile; cat /etc/resolv.conf"], os.getuid(), os.getgid())
+    out = dnslog.subprocess.run(cmd, capture_output=True, text=True, cwd=tmp_path, check=True).stdout
+    assert out == "nameserver 127.77.9.9\n"
+    assert Path("/etc/resolv.conf").read_text() != out  # and the host's own file is untouched
+    assert int((tmp_path / "pidfile").read_text()) > 1
+
+
+def test_start_does_not_start_a_container_when_the_namespace_cannot_be_made(tmp_path, monkeypatch, stubbed):
+    monkeypatch.setattr(dnslog, "probe_namespace", lambda conf, address: "cannot make a namespace for the target: x")
+    host = tmp_path / "host.conf"
+    host.write_text(HOST_CONF)
+    run = RunDir.create(tmp_path, "r")
+    with pytest.raises(dnslog.Unavailable, match="cannot make a namespace"):
+        dnslog.start(run, "run-3", Redactor(), 1000, host_resolv_conf=str(host))
+    assert StubCollector.built == [] and stubbed == []  # no container was created, so none needs cleaning up
+
+
+# ---------------------------------------------------------------------------------------------------- hold_root wiring
+class Popped(Exception):
+    pass
+
+
+def hold(tmp_path, monkeypatch, dns, on_recorder_death="stop"):
+    """Run hold_root with Popen replaced, and return the command it would have started."""
+    seen = {}
+
+    class FakePopen:
+        pid = os.getpid()
+
+        def __init__(self, cmd, **kw):
+            seen["cmd"] = cmd
+
+    shim = SimpleNamespace(run=dnslog.subprocess.run, Popen=FakePopen)  # only the recorder sees the fake Popen
+    monkeypatch.setattr(recorder, "subprocess", shim)
+    root = tmp_path / f"runs{len(list(tmp_path.iterdir()))}"  # hold() may be called twice in one test
+    root.mkdir()
+    rec = make_recording(root, dns_log=dns is not None)
+    rec.o = recorder.Options(argv=["curl", "-s", "x y"], runs_root=root, on_recorder_death=on_recorder_death)
+    rec.m = {"proxy_port": 1234, "versions": {}}
+    rec.dns = dns
+    rec.run.p("ca").mkdir(exist_ok=True)
+    rec.hold_root()
+    return seen["cmd"]
+
+
+def test_the_target_is_wrapped_only_when_the_dns_log_is_on(tmp_path, monkeypatch):
+    plain = hold(tmp_path, monkeypatch, None)
+    assert plain[:3] == ["setpriv", "--pdeathsig", "SIGTERM"] and plain[3] == "bash"
+    fake = dnslog.DnsLog("n", "127.77.1.2", "10.0.0.1", collector=None, resolv_conf=Path("/r/resolv.conf"))  # type: ignore[arg-type]
+    wrapped = hold(tmp_path, monkeypatch, fake)
+    assert wrapped[:3] == ["setpriv", "--pdeathsig", "SIGTERM"]  # the recorder-death guard is still outermost
+    assert wrapped[3] == "unshare" and "/r/resolv.conf" in wrapped
+    assert wrapped[-3:] == ["curl", "-s", "x y"]  # the user's command, untouched, at the end
+
+
+def test_without_the_death_guard_the_namespace_is_still_the_first_thing(tmp_path, monkeypatch):
+    fake = dnslog.DnsLog("n", "127.77.1.2", "10.0.0.1", collector=None, resolv_conf=Path("/r/resolv.conf"))  # type: ignore[arg-type]
+    assert hold(tmp_path, monkeypatch, fake, on_recorder_death="continue")[0] == "unshare"

@@ -14,6 +14,8 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import os
+import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,6 +32,18 @@ CAPABILITIES = ("NET_BIND_SERVICE", "SYS_PTRACE", "DAC_READ_SEARCH")
 PIDS_LIMIT = 128  # the forwarder runs a pool of 32 workers; anything near this limit is a bug, not load
 READY_TIMEOUT_S = 90  # the first run on a machine pulls the image
 HOST_RESOLV_CONF = "/etc/resolv.conf"
+PROBE_TIMEOUT_S = 15
+# What the target runs inside: bind our resolv.conf over /etc/resolv.conf, then drop every capability the namespace
+# gave it, so it cannot undo the mount or do anything else a namespace's root could. The uid stays the user's own and
+# there is no pid or network namespace, so pids, sockets and the proxy are exactly as without it.
+NAMESPACE_SCRIPT = (
+    'mount --bind "$0" /etc/resolv.conf && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"'
+)
+NAMESPACE_CAVEAT = (
+    "The target ran in a user and mount namespace (its uid unchanged, every capability dropped). Programs that rely "
+    "on setuid-root helpers, such as sudo, do not gain privileges there, and programs that need file capabilities, "
+    "such as ping, cannot run, so they behave differently from an unrecorded run."
+)
 
 
 class Unavailable(Exception):
@@ -62,6 +76,46 @@ def target_resolv_conf(host_text: str, address: str) -> str:
     domains, options) unchanged, so names resolve and time out exactly as they would without us."""
     kept = [ln for ln in host_text.splitlines() if ln.split()[:1] != ["nameserver"]]
     return "\n".join([f"nameserver {address}", *kept]) + "\n"
+
+
+def wrap_command(conf: Path, argv: list[str], uid: int, gid: int) -> list[str]:
+    """`argv` run in a user and mount namespace whose /etc/resolv.conf is `conf`. The process is exec'd, never forked,
+    so its pid is the pid of the first command: pids, parent links and PDEATHSIG all carry through unchanged."""
+    return [
+        "unshare",
+        "--user",
+        f"--map-user={uid}",
+        f"--map-group={gid}",
+        "--keep-caps",
+        "--mount",
+        "sh",
+        "-c",
+        NAMESPACE_SCRIPT,
+        str(conf),
+        *argv,
+    ]
+
+
+def probe_namespace(conf: Path, address: str) -> str | None:
+    """Try the namespace for real, with a harmless command, and check what the target would see: our nameserver, its own
+    uid, no capabilities. Returns None if all is well, else why not (unprivileged user namespaces are disabled on some
+    systems, or `unshare`, `mount` or `setpriv` is missing)."""
+    uid, gid = os.getuid(), os.getgid()
+    report = 'echo "$(id -u) $(grep CapEff /proc/self/status | cut -f2) $(head -1 /etc/resolv.conf)"'
+    try:
+        r = subprocess.run(
+            wrap_command(conf, ["sh", "-c", report], uid, gid), capture_output=True, text=True, timeout=PROBE_TIMEOUT_S
+        )
+    except FileNotFoundError as e:
+        return f"cannot make a namespace for the target: {e.filename} is not installed"
+    except subprocess.TimeoutExpired:
+        return f"cannot make a namespace for the target: the test took more than {PROBE_TIMEOUT_S} s"
+    if r.returncode != 0:
+        return f"cannot make a namespace for the target: {_tail(r.stderr)}"
+    want = f"{uid} 0000000000000000 nameserver {address}"
+    if r.stdout.strip() != want:
+        return f"the namespace test saw {r.stdout.strip()!r}, not {want!r}"
+    return None
 
 
 def container_flags(resolver_py: Path) -> list[str]:
@@ -134,6 +188,7 @@ class DnsLog:
     address: str
     upstream: str
     collector: tracee.Collector
+    resolv_conf: Path
 
     def running(self) -> bool:
         """Whether the container is up."""
@@ -148,6 +203,7 @@ class DnsLog:
             "upstream": self.upstream,
             "image": IMAGE,
             "capabilities": list(CAPABILITIES),
+            "namespace": {"user": True, "mount": True, "caveat": NAMESPACE_CAVEAT},
             "records": c.lines,
             "bytes_written": c.written,
             "capped": c.capped,
@@ -179,6 +235,9 @@ def start(
     conf = run.p(DNS_RESOLV_CONF)
     conf.parent.mkdir(mode=0o700, exist_ok=True)
     conf.write_text(target_resolv_conf(host_text, address))
+    why = probe_namespace(conf, address)  # before any container exists: a namespace we cannot make costs nothing
+    if why is not None:
+        raise Unavailable(why)
     name = f"tw-{run_id}-dns"
     collector = tracee.Collector(
         run_id,
@@ -195,7 +254,7 @@ def start(
     # The collector thread lives exactly as long as the attached container does, so it is the liveness signal here (the
     # container does not exist for a moment after `collector.start()`, which would look like "exited").
     why = wait_ready(run.p(DNS_ERR), collector.is_alive, READY_TIMEOUT_S)
-    log = DnsLog(name, address, upstream, collector)
+    log = DnsLog(name, address, upstream, collector, conf)
     if why is not None:
         log.stop()
         raise Unavailable(why)
