@@ -150,6 +150,7 @@ def _findings(m: dict, o: list[str]) -> None:
             o.append(
                 f"- **{SEV_MARK[f['severity']].strip()} {txt(f['title'])}**: {txt(f['why'])}"
                 + (f" _{txt(f['detail'])}_" if f["detail"] else "")
+                + (f" Same connection: {', '.join(f['related'])}." if f.get("related") else "")
             )
         o.append("")
     else:
@@ -264,10 +265,40 @@ def _dns(m: dict, o: list[str]) -> None:
     pname = _namer(m)
     d = m["dns"]
     o.append("## DNS and name resolution\n")
-    o.append(
-        "_Names the proxy resolved are exact. For lookups a process makes itself, only the resolver contact is "
-        "visible, not the name._\n"
-    )
+    log = d["log"]
+    if log["status"] == "active":
+        o.append(
+            "_The DNS log was on: every lookup the target tree made through the system resolver is listed, with the "
+            "process that sent it. A program with a resolver of its own (a hardcoded address, DNS over HTTPS) is not "
+            f"covered. {(log.get('namespace') or {}).get('caveat', '')}_\n"
+        )
+        o.append(
+            table(
+                ["At", "Process", "Name", "Type", "Result", "Answers", "Connected"],
+                [
+                    [
+                        ts(x["t"]),
+                        txt(pname(x["proc"]) if x["proc"] else "unattributed"),
+                        code(x["name"] or "(malformed)"),
+                        x["qtype"] or "",
+                        x["result"],
+                        code(", ".join(x["answers"])),
+                        "—" if x["followed"] is None else "yes" if x["followed"] else "no",
+                    ]
+                    for x in d["lookups"]
+                ],
+            )
+        )
+    elif log["status"] == "unavailable":
+        o.append(
+            f"_The DNS log could not be provided for this run: {txt(log.get('why', 'unknown reason'))} Names the proxy "
+            "resolved are exact. For lookups a process makes itself, only the resolver contact is visible._\n"
+        )
+    else:
+        o.append(
+            "_The DNS log was not on. Names the proxy resolved are exact. For lookups a process makes itself, only the "
+            "resolver contact is visible, not the name._\n"
+        )
     o.append(
         table(
             ["Name", "Address(es)", "Ports", "Lookups", "Processes"],

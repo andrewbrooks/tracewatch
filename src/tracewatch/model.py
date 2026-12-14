@@ -590,6 +590,68 @@ def _resolved_names(
     return resolved, ip_to_name
 
 
+def _lookup_events(recs: list[dict], clock: _Clock, who: _Attribution, tl: _Timeline) -> list[dict]:
+    """The DNS log (dns.jsonl): one `dns` event of sub-kind `lookup` per query the target tree sent to the run's
+    resolver, whoever answered. The pid comes from the resolver; a query it could not attribute, or whose pid is not a
+    process of the recording, belongs to no process (the unattributed lane), with the pid kept in the detail."""
+    out = []
+    for r in recs:
+        if not isinstance(r.get("t_mono_ns"), int) or "result" not in r:
+            continue  # a stray non-record line (the collector stores unparseable output as text)
+        t = clock.rel(r)
+        pid = r.get("pid")
+        p = who.proc_at(pid, t)
+        name, qtype, result = r.get("name"), r.get("qtype"), r["result"]
+        answers = [a for a in (r.get("answers") or []) if isinstance(a, str)]
+        what = answers and ", ".join(answers) or {"nxdomain": "NXDOMAIN", "ok": "no records"}.get(result, result)
+        title = f"lookup {name} {qtype} → {what}" if name else "malformed DNS query"
+        out.append(
+            tl.add(
+                t, "dns", p, title, "lookup", name=name, qtype=qtype, answers=answers, result=result,
+                proto=r.get("proto"), pid=pid, followed=None,
+            )
+        )  # fmt: skip
+    return out
+
+
+def _fold_own_resolver_contacts(tl: _Timeline, address: str) -> int:
+    """Drop the kernel's "contact with the resolver" events for the run's own resolver: each lookup is now an event of
+    its own with the name and the answer, so the contact would only repeat it. Contacts with any OTHER resolver stay:
+    with the DNS log on, those are programs using a resolver of their own. Returns how many events were folded."""
+    own = f"{address}:53"
+    keep = [
+        e for e in tl.events if not (e["kind"] == "dns" and e["sub"] == "resolver" and e["detail"]["resolver"] == own)
+    ]
+    folded = len(tl.events) - len(keep)
+    tl.events[:] = keep
+    return folded
+
+
+def _mark_followed(lookups: list[dict], ev: list[dict], http: list[dict]) -> None:
+    """Set `followed` on each lookup that returned addresses: does the run contain a connection to an address returned
+    for that NAME? That is a TCP connect, or a UDP connect that is not an address-selection probe, to any answer of any
+    lookup of the name (a program asks for A and AAAA and connects over one of them); or a request through the proxy
+    for the name (a proxied client sends the name to the proxy, so no connect to the address is seen).
+
+    Time order is deliberately not used. A lookup is stamped by the resolver's clock and a connection by the kernel's,
+    and where nothing calibrates the two (a run with no proxy traffic) they can differ by about a second, more than the
+    gap between a lookup and its connection. "Somewhere in the run" cannot be wrong that way."""
+    connected = {
+        e["detail"]["dst"] for e in ev if e["kind"] == "tcp" or (e["kind"] == "udp" and not e["detail"].get("probe"))
+    }
+    proxied = {h["host"].lower() for h in http}
+    addresses: dict[str, set[str]] = defaultdict(set)
+    for lk in lookups:
+        d = lk["detail"]
+        if d["name"]:
+            addresses[d["name"]].update(a for a in d["answers"] if _is_ip(a))
+    for lk in lookups:
+        d = lk["detail"]
+        if not d["name"] or not any(_is_ip(a) for a in d["answers"]):
+            continue  # nothing to connect to (NXDOMAIN, timeout, no address records): not applicable
+        d["followed"] = bool(addresses[d["name"]] & connected) or d["name"] in proxied
+
+
 def _link_http_events(http: list[dict], ev: list[dict]) -> None:
     """An HTTP record's event is its own http event; a websocket's open/close events share the flow id and must not
     overwrite it (the upgrade request is what evidence should point at)."""
@@ -618,9 +680,15 @@ def _closing_notes(notes: list[str], manifest: dict, ca_loads: int) -> None:
         notes.append(
             "File activity covers only the watched paths (credential stores and temp directories), not every open."
         )
-    notes.append(
-        "DNS query names are not visible for lookups a process makes itself; names the proxy resolved are exact."
-    )
+    if (manifest.get("dns_log") or {}).get("status") == "active":
+        notes.append(
+            "DNS lookups come from the run's own resolver. A program with a resolver of its own (a hardcoded address, "
+            "DNS over HTTPS) is not covered: only its contact with that resolver is visible."
+        )
+    else:
+        notes.append(
+            "DNS query names are not visible for lookups a process makes itself; names the proxy resolved are exact."
+        )
     notes.append("UDP payloads (including QUIC/HTTP3) are never recorded; a UDP connect() is shown, not its traffic.")
     notes.append("Redaction is heuristic: treat the underlying run directory as sensitive.")
 
@@ -692,7 +760,7 @@ def _run_stats(
         "http": len(http),
         "websockets": len(websockets),
         "destinations": len(destinations),
-        "dns_names": len(dns["resolved"]),
+        "dns_names": len({x["name"] for x in dns["resolved"]} | {x["name"] for x in dns["lookups"] if x["name"]}),
         "files": sum(1 for e in ev if e["kind"] == "file"),
         "proxy_connects": kernel.proxy_connects,
         "duration_ns": run_end,
@@ -729,12 +797,20 @@ def build(run_dir: Path | str) -> dict:
     websockets = _websocket_rows(px, clock, who, tl)
     http += _tunnel_rows(fl, px, {h["conn_id"] for h in http}, clock, who, tl)
     resolved, ip_to_name = _resolved_names(fl, clock, who, tl)
+    dns_log = manifest.get("dns_log") or {}
+    lookups = _lookup_events(_load_optional(run_dir / "dns.jsonl"), clock, who, tl)
+    folded = _fold_own_resolver_contacts(tl, dns_log["address"]) if lookups and dns_log.get("address") else 0
     ev = tl.finish()
     _link_http_events(http, ev)
+    _mark_followed(lookups, ev, http)
+    for lk in lookups:
+        for ip in lk["detail"]["answers"]:
+            if _is_ip(ip) and lk["detail"]["name"]:
+                ip_to_name.setdefault(ip, lk["detail"]["name"])
 
     # aggregates
     destinations = _destinations(http, ev, ip_to_name, procs)
-    dns = _dns(ev, resolved, kernel.udp_probes, ip_to_name)
+    dns = _dns(ev, resolved, kernel.udp_probes, ip_to_name, lookups, dns_log, folded)
     _count_events_per_process(procs, ev)
     root, run_end = _root_and_run_end(procs, ev, root_pid)
     _closing_notes(notes, manifest, kernel.ca_loads)
@@ -966,7 +1042,24 @@ def _destinations(http: list[dict], ev: list[dict], ip_to_name: dict[str, str], 
     return out
 
 
-def _dns(ev: list[dict], resolved: dict, udp_probes: Counter[Any], ip_to_name: dict[str, str]) -> dict:
+def _dns_log_status(dns_log: dict, folded: int) -> dict:
+    """What the report says about the DNS log itself: whether there was one, and if not, why not."""
+    keys = ("status", "why", "address", "upstream", "namespace", "records", "capped", "lines_dropped", "lost")
+    out = {k: dns_log[k] for k in keys if k in dns_log}
+    out.setdefault("status", "off")
+    out["folded_contacts"] = folded
+    return out
+
+
+def _dns(
+    ev: list[dict],
+    resolved: dict,
+    udp_probes: Counter[Any],
+    ip_to_name: dict[str, str],
+    lookups: list[dict],
+    dns_log: dict,
+    folded: int,
+) -> dict:
     contacts: dict[tuple, dict] = {}
     for e in ev:
         if e["kind"] == "dns" and e["sub"] == "resolver":
@@ -981,4 +1074,9 @@ def _dns(ev: list[dict], resolved: dict, udp_probes: Counter[Any], ip_to_name: d
         "resolver_contacts": sorted(contacts.values(), key=lambda c: (-c["count"], c["resolver"])),
         "lookup_probes": probes,
         "ip_names": ip_to_name,
+        "log": _dns_log_status(dns_log, folded),
+        "lookups": [
+            {"event": lk["id"], "t": lk["t"], "proc": lk["proc"], **lk["detail"]}
+            for lk in sorted(lookups, key=lambda x: x["t"])
+        ],
     }

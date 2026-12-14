@@ -12,6 +12,14 @@ access to the machine. This capability set was measured on one kernel (WSL2, 6.1
 Engine 29 and Tracee 0.24.1; on other kernels Tracee may fail to start or need different capabilities. Only run
 tracewatch on a machine where that is acceptable, and review `src/tracewatch/tracee.py` first.
 
+## The optional DNS log runs a second container
+
+With `--dns-log`, a small resolver runs in its own container (`python:3.12-alpine`, pinned by digest, not
+`--privileged`) with three capabilities: `NET_BIND_SERVICE` (port 53), and `SYS_PTRACE` and `DAC_READ_SEARCH` (to read
+`/proc` and tell which process sent a query; the container shares the host's PID namespace for that). It listens on a
+loopback address and forwards to the host's resolver. The target is started in a user and mount namespace with all
+capabilities dropped so that it uses this resolver. Without `--dns-log` none of this runs.
+
 ## It intercepts HTTPS on purpose
 
 The target's HTTPS traffic is decrypted by an intercepting proxy using a CA created for each run (the CA's private key is

@@ -65,6 +65,7 @@ def make_recording(tmp_path, stop_signal):
     rec.caps_hit = []
     rec.kill_deadline = []
     rec.cname = "tw-test"
+    rec.dns = None
     return rec
 
 

@@ -144,6 +144,12 @@ def run_demo(b, demo_dir):
         }
     )
     check(f"'flagged paths only' keeps exactly the flagged processes and their ancestors ({flagged})", flagged == want)
+    s.tab("dns")
+    check(
+        "without a DNS log the DNS tab says so and shows no lookups table",
+        "was not on" in p.inner_text("#view-dns")
+        and p.locator("#view-dns .card-h h3:has-text('Lookups made')").count() == 0,
+    )
     # --- searching from a view that ignores the query moves to Commands
     for start in ("overview", "run"):
         s.tab(start)
@@ -1113,6 +1119,60 @@ def run_hostile(b):
     s.page.close()
 
 
+def run_dns_log(b):
+    with tempfile.TemporaryDirectory() as d:
+        model = build(synth.dns_log_run(Path(d)))
+    path = write_report(model, "dnslog.html")
+    lk = model["dns"]["lookups"]
+    by_name = {(x["name"], x["qtype"]): x for x in lk}
+    s = Session(b, path, "#/dns")
+    p = s.page
+    check(
+        "the DNS tab says the DNS log was on",
+        "DNS log" in p.inner_text("#view-dns") and "on" in p.locator("#view-dns .card-h .pill").first.inner_text(),
+    )
+    check(f"the lookups table lists every logged lookup ({n_rows(s)} of {len(lk)})", n_rows(s) == len(lk))
+    check(
+        "a lookup with no known process says so", "unattributed" in p.locator("#view-dns .tbl-body").first.inner_text()
+    )
+    text = p.locator("#view-dns .tbl-body").first.inner_text()
+    check("answers are shown", "93.184.216.34" in text and "NXDOMAIN".lower() in text.lower())
+    check(
+        "the model says which lookups were followed by a connection",
+        by_name[("api.example.com", "A")]["followed"] is True
+        and by_name[("idle.example.net", "A")]["followed"] is False
+        and by_name[("gone.invalid", "A")]["followed"] is None,
+    )
+    check("the table shows yes, no and a dash for those", all(w in text for w in ("yes", "no", "—")))
+    check(
+        "the program with a resolver of its own is still listed as a resolver contact",
+        "8.8.8.8:53" in p.inner_text("#view-dns") and "127.77.1.2:53" not in p.inner_text("#view-dns"),
+    )
+    curl = next(x for x in model["processes"] if x["name"] == "curl")
+    mine = sum(1 for x in lk if x["proc"] == curl["id"])
+    p.evaluate(f"location.hash = '#/dns/filter/{curl['id']}'")
+    p.wait_for_timeout(500)
+    check(
+        f"filtering to a process narrows the lookups to its own ({n_rows(s)})", n_rows(s) == mine and 0 < mine < len(lk)
+    )
+    check(
+        "the table says how many rows the filter hides",
+        f"{len(lk) - mine} hidden by the process filter" in p.locator("#view-dns .muted.num").first.inner_text(),
+    )
+    p.evaluate("location.hash = '#/dns'")
+    p.fill("#search", "gone")
+    p.wait_for_timeout(450)
+    check("search narrows the lookups", n_rows(s) == 1)
+    p.fill("#search", "")
+    s.tab("events")
+    p.fill("#search", "api.example.com")
+    p.wait_for_timeout(450)
+    check("lookups are events too: searching the Events tab finds them", n_rows(s) == 2)
+    p.fill("#search", "")
+    check("no errors with a DNS log", not s.errors, "; ".join(s.errors[:3]))
+    s.page.close()
+
+
 def run_big(b):
     with tempfile.TemporaryDirectory() as d:
         t0 = time.time()
@@ -1165,6 +1225,7 @@ def main(demo_dir):
             run_design_feedback(b, OUT / "demo.html")
         run_edges(b)
         run_hostile(b)
+        run_dns_log(b)
         run_big(b)
         b.close()
     return 0 if ok else 1

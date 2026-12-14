@@ -24,6 +24,7 @@ function findingCard(f, compact) {
     h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } }, sevPill(f.severity), h('span', { class: 'rule' }, f.rule), h('span', { class: 'cat' }, f.category)),
     h(compact ? 'h4' : 'h3', null, f.title), compact ? null : h('p', null, f.why), f.detail ? h('p', { class: 'muted mono', style: { fontSize: '11.5px' } }, short(f.detail, 400)) : null,
     f.events.length ? h('div', { class: 'ev-list' }, f.events.slice(0, 6).map(id => E.get(id)).filter(Boolean).map(e => evItem(e, true))) : null,
+    !compact && (f.related || []).length ? h('div', { class: 'chain', style: { marginTop: '8px' } }, h('span', { class: 'muted' }, 'Also on this connection: '), f.related.map(id => h('button', { type: 'button', class: 'cn', onclick: () => setState({ sel: { type: 'finding', id } }) }, id + ' ' + short((DATA.findings.find(x => x.id === id) || {}).title || '', 40)))) : null,
     f.procs.length ? h('div', { class: 'chain', style: { marginTop: '8px' } }, f.procs.slice(0, 8).map(id => h('button', { type: 'button', class: 'cn', onclick: () => setState({ sel: { type: 'proc', id } }) }, pLabel(id)))) : null,
     compact ? null : ruleDisclosure(f.rule));
 }
